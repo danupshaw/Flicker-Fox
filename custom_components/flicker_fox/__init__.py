@@ -1,0 +1,283 @@
+"""Flicker Fox · local Inovelli management."""
+
+from pathlib import Path
+
+import voluptuous as vol
+from homeassistant.components import frontend, panel_custom
+from homeassistant.components import websocket_api as ws
+from homeassistant.components.http import StaticPathConfig
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import service
+from homeassistant.helpers.storage import Store
+
+from .effects import BUILTINS
+from .engine import Engine
+from .protocol import BAR, LEDS, PIXEL
+from .schema import EMPTY, check, effect, pixels, revision, validate
+
+DOMAIN = "flicker_fox"
+URL = "/flicker_fox_static/0.1.0/panel.js"
+SERVICES = ("play_animation", "stop_animation")
+
+
+def register(e):
+    def describe():
+        def select(options, multiple=False):
+            return {"select": dict(options=options, multiple=multiple, mode="dropdown")}
+
+        switches = [dict(value=k, label=d["name"]) for k, d in e.devices.items()]
+        groups = sorted(
+            {n for s in e.cfg["switches"].values() for n in s.get("groups", {})}
+        )
+        for svc in SERVICES:
+            play = svc == SERVICES[0]
+            fields = {
+                "switches": dict(
+                    name="Switches", required=True, selector=select(switches, True)
+                ),
+                "animation": dict(
+                    name="Animation",
+                    required=play,
+                    selector=select(list(BUILTINS | e.cfg["animations"])),
+                ),
+            }
+            if groups:
+                fields["group"] = dict(name="LED group", selector=select(groups))
+            if play:
+                fields["color"] = dict(name="Color", selector={"color_rgb": {}})
+                for key, low, high, step in (
+                    ("priority", 0, 100, 1),
+                    ("level", 0, 100, 1),
+                    ("speed", 0.25, 4, 0.25),
+                    ("seconds", 0, 482400, 1),
+                ):
+                    fields[key] = dict(
+                        name=key.title(),
+                        selector={
+                            "number": dict(min=low, max=high, step=step, mode="box")
+                        },
+                    )
+            service.async_set_service_schema(
+                e.hass,
+                DOMAIN,
+                svc,
+                dict(
+                    name=svc.replace("_", " ").capitalize(),
+                    description="Use saved animations on selected Inovelli switches. Omit group for the bar.",
+                    fields=fields,
+                ),
+            )
+
+    async def handle(call):
+        data = dict(call.data)
+        targets = data.pop("switches")
+        group = data.pop("group", None)
+        name = data.pop("animation", None)
+        try:
+            check(targets, "Select switches")
+            if "color" in data:
+                data["color"] = "#%02x%02x%02x" % tuple(data["color"])
+            priority = data.pop("priority", 60)
+            for k in targets:
+                check(e.enabled(k), "Switch unavailable")
+                if group:
+                    check(group in e.config(k).get("groups", {}), "Missing group")
+            for k in targets:
+                if call.service == "stop_animation":
+                    e.stop(k, group, name)
+                else:
+                    a = e.animation(name) | data
+                    effect(a)
+                    e.play(k, a, e.group(k, dict(group=group)), priority, name)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise HomeAssistantError(str(exc)) from exc
+
+    for svc in SERVICES:
+        schema = {vol.Required("switches"): [str], vol.Optional("group"): str}
+        if svc == "play_animation":
+            schema.update(
+                {
+                    vol.Required("animation"): str,
+                    vol.Optional("color"): vol.All(
+                        [vol.All(int, vol.Range(min=0, max=255))],
+                        vol.Length(min=3, max=3),
+                    ),
+                }
+            )
+            for k, low, high in [
+                ("speed", 0.25, 4),
+                ("seconds", 0, 482400),
+                ("priority", 0, 100),
+                ("level", 0, 100),
+            ]:
+                schema[vol.Optional(k)] = vol.All(
+                    vol.Coerce(float), vol.Range(min=low, max=high)
+                )
+        else:
+            schema[vol.Optional("animation")] = str
+        service.async_register_admin_service(
+            e.hass, DOMAIN, svc, handle, vol.Schema(schema)
+        )
+    e.update_services = describe
+    describe()
+
+
+async def operation(e, p):
+    op = p["op"]
+    if op == "get":
+        return dict(
+            config=e.cfg,
+            revision=e.db["revision"],
+            vacation=e.db["vacation"],
+            backups=len(e.db["backups"]),
+            resources=e.resources,
+            devices={k: e.describe(v) for k, v in e.devices.items()},
+            builtins=BUILTINS,
+            bar=BAR[:-1],
+            pixel=PIXEL[:-1],
+            log=list(e.log),
+        )
+    check(
+        e.db["revision"] == p["revision"],
+        "Configuration changed elsewhere. Reload before saving.",
+    )
+    if op in ("save", "rollback"):
+        new = p["config"] if op == "save" else e.db["backups"][p.get("index", 0)]
+        for k, s in new["switches"].items():
+            if k in e.devices:
+                check(e.devices[k]["model"] == s["model"], "Model mismatch")
+        db = revision(e.db, new)
+        if any(
+            a["kind"] == "vacation"
+            for s in new["switches"].values()
+            for b in s["buttons"]
+            if b["enabled"]
+            for a in b["actions"]
+        ):
+            check(p.get("confirmed") is True, "Confirm the electrical shortcut")
+        await e.store.async_save(db)
+        for k in e.devices:
+            if e.config(k) != new["switches"].get(k, {}):
+                e.cancel_device(k)
+        e.db = db
+        e.wire()
+        return {"revision": db["revision"]}
+    if op == "validate":
+        validate(p["config"])
+        return True
+    if op in ("hardware", "vacation", "keep"):
+        check(p.get("confirmed") is True, "Review electrical changes")
+        result = {}
+        if op == "hardware":
+            from copy import deepcopy
+
+            snapshot = deepcopy(e.cfg)
+            for key in p["keys"]:
+                d = e.describe(e.devices[key])
+                s = snapshot["switches"].setdefault(
+                    key,
+                    dict(
+                        model=d["model"],
+                        buttons=[],
+                        rules=[],
+                        groups={},
+                        reserved=[],
+                        **{"global": False},
+                    ),
+                )
+                s["hardware"] = {
+                    n: i["value"]
+                    for n, i in d["hw"].items()
+                    if i["writable"] and i["value"] not in ("unknown", "unavailable")
+                }
+            e.db["backups"] = ([snapshot] + e.db["backups"])[:5]
+            await e.store.async_save(e.db)
+        for k in p["keys"]:
+            try:
+                if op == "hardware":
+                    check(e.enabled(k), "Suspended")
+                    result[k] = await e.hardware(k, p["changes"])
+                else:
+                    result[k] = await e.vacation(
+                        k, p.get("enable", False), op == "keep"
+                    )
+            except Exception as exc:
+                result[k] = [str(exc)]
+        return result
+    k = p["key"]
+    check(e.enabled(k), "Unavailable or suspended")
+    if op == "preview":
+        a = p["animation"]
+        effect(a)
+        leds = p.get("leds", LEDS)
+        pixels(leds)
+        e.play(
+            k,
+            a | {"seconds": min(15, a["seconds"] or 10)},
+            leds,
+            85,
+            "Physical preview",
+        )
+    elif op == "stop":
+        e.stop(k)
+    elif op == "test":
+        b = e.config(k)["buttons"][p["index"]]
+        check(
+            not any(a["kind"] == "vacation" for a in b["actions"]),
+            "Use Vacation Mode to test electrical changes",
+        )
+        check(e.allowed(b), "Conditions not met")
+        e.spawn(e.execute(k, b))
+    else:
+        raise ValueError("Unknown request")
+    return True
+
+
+@ws.websocket_command(
+    {vol.Required("type"): "flicker_fox/manage", vol.Required("payload"): dict}
+)
+@ws.require_admin
+@ws.async_response
+async def manage(hass, connection, msg):
+    try:
+        e = hass.data[DOMAIN]
+        async with e.lock:
+            result = await operation(e, msg["payload"])
+        connection.send_result(msg["id"], result)
+    except Exception as exc:
+        connection.send_error(msg["id"], "invalid_request", str(exc))
+
+
+async def async_setup_entry(hass, entry):
+    store = Store(hass, 1, DOMAIN)
+    db = await store.async_load()
+    if db is None:
+        db = dict(config=EMPTY, revision=0, backups=[], vacation={})
+    validate(db["config"])
+    if not hass.data.get(DOMAIN + "_registered"):
+        await hass.http.async_register_static_paths(
+            [StaticPathConfig(URL, str(Path(__file__).with_name("panel.js")), False)]
+        )
+        ws.async_register_command(hass, manage)
+        hass.data[DOMAIN + "_registered"] = True
+    await panel_custom.async_register_panel(
+        hass,
+        "flicker-fox",
+        "flicker-fox-panel",
+        sidebar_title="Flicker Fox",
+        sidebar_icon="mdi:light-switch",
+        module_url=URL,
+        require_admin=True,
+    )
+    e = hass.data[DOMAIN] = Engine(hass, store, db)
+    register(e)
+    e.setup()
+    return True
+
+
+async def async_unload_entry(hass, entry):
+    await hass.data.pop(DOMAIN).close()
+    for svc in SERVICES:
+        hass.services.async_remove(DOMAIN, svc)
+    frontend.async_remove_panel(hass, "flicker-fox")
+    return True

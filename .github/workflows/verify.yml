@@ -1,0 +1,58 @@
+name: Verify Flicker Fox
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: |
+          pip install homeassistant==2025.12.5 home-assistant-frontend==20251203.3 paho-mqtt==2.1.0 playwright
+          python -m unittest discover -s tests -v
+          node --check custom_components/flicker_fox/panel.js
+          python -m playwright install --with-deps chromium
+          python tests/browser.py
+          python -c "import json; from custom_components.flicker_fox.schema import validate; validate(json.load(open('/tmp/ff-ui.json')))"
+  publish:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release Flicker Fox v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish stable release and verify download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version custom_components/flicker_fox/manifest.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(git log -1 --format=%s)" = "Release Flicker Fox v$version"
+          grep -F "$version" RELEASE_NOTES.md README.md
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          if gh release view "v$version" >/dev/null 2>&1; then exit 1; fi
+          zip -qr "Flicker-Fox-v$version.zip" custom_components hacs.json LICENSE README.md GUIDE.md
+          gh release create "v$version" "Flicker-Fox-v$version.zip" --target "$GITHUB_SHA" --title "Flicker Fox v$version" --notes-file RELEASE_NOTES.md --latest
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "v$version"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" --jq .object.sha)" = "$GITHUB_SHA"
+          gh release download "v$version" --dir /tmp/verify
+          cmp "Flicker-Fox-v$version.zip" "/tmp/verify/Flicker-Fox-v$version.zip"
+          gh release download "v$version" --archive zip --output /tmp/source.zip
+          unzip -q /tmp/source.zip -d /tmp/source
+          diff -r custom_components /tmp/source/*/custom_components
+          gh release view "v$version" --json tagName,url,isDraft,isPrerelease

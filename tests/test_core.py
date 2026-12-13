@@ -1,0 +1,545 @@
+import unittest, asyncio, tempfile, json, time
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, patch
+from copy import deepcopy
+from homeassistant.core import HomeAssistant, State
+from homeassistant.helpers import (
+    device_registry as dr,
+    entity_registry as er,
+    area_registry as ar,
+    floor_registry as fr,
+    label_registry as lr,
+)
+from custom_components.flicker_fox import Engine, operation, register
+from custom_components.flicker_fox.inventory import scan, ref
+from custom_components.flicker_fox.schema import EMPTY, validate
+from custom_components.flicker_fox.protocol import (
+    topic,
+    identify,
+    command,
+    duration,
+    event,
+    Dedup,
+    hue,
+    LEDS,
+)
+from custom_components.flicker_fox.effects import (
+    BUILTINS,
+    frame,
+    compose,
+    intensity,
+    palette,
+    rgb,
+)
+
+
+def device(proto="mqtt", model="VZM30-SN"):
+    return NS(
+        model_id=model,
+        model="On/off switch",
+        manufacturer="Inovelli",
+        identifiers={(proto, "zigbee2mqtt_0x0000000000000001")},
+        id="test",
+        name="Example",
+        name_by_user=None,
+        sw_version="1",
+        area_id=None,
+        labels=set(),
+        disabled_by=None,
+    )
+
+
+def row(uid="abc", eid="light.a"):
+    return NS(
+        domain="light",
+        platform="hue",
+        unique_id=uid,
+        entity_id=eid,
+        device_id=None,
+        area_id=None,
+        labels=set(),
+        disabled_by=None,
+        name="Light",
+        original_name="Test",
+    )
+
+
+def lamp(n=128, name="light.a"):
+    return State(
+        name,
+        "on",
+        {
+            "brightness": n,
+            "supported_color_modes": ["rgb"],
+            "rgb_color": [255, 0, 0],
+            "supported_features": 32,
+            "effect_list": ["Glow"],
+        },
+    )
+
+
+class Pure(unittest.TestCase):
+    def test_verified(self):
+        for p, m in [
+            ("zha", "VZM31-SN"),
+            ("mqtt", "VZM30-SN"),
+            ("zwave_js", "VZW31-SN"),
+            ("zwave_js", "VZW30-SN"),
+        ]:
+            self.assertEqual(identify(device(p, m))["proto"], p)
+        for d in [
+            device("mqtt", "VZM35-SN"),
+            device("matter"),
+            device("zha", "VZW31-SN"),
+        ]:
+            self.assertIsNone(identify(d))
+        d = device()
+        d.manufacturer = "Other"
+        self.assertIsNone(identify(d))
+
+    def test_rename_remove_reuse(self):
+        d = device()
+        old = identify(d)
+        d.name_by_user = "Renamed"
+        d.id = "new"
+        self.assertEqual(old["key"], identify(d)["key"])
+        self.assertEqual(ref(row()), ref(row(eid="light.new")))
+        self.assertNotEqual(ref(row()), ref(row(uid="new")))
+
+    def test_topic(self):
+        for t in ["building/mesh/Lamp", "plant/renamed"]:
+            self.assertEqual(
+                topic(
+                    {
+                        "entities": [
+                            {
+                                "discovery_data": {
+                                    "payload": {
+                                        "stat_t": t,
+                                        "command_topic": t + "/set",
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                ),
+                t,
+            )
+        self.assertIsNone(
+            topic(
+                {"entities": [{"subscriptions": [{"topic": "a/b"}, {"topic": "b/a"}]}]}
+            )
+        )
+
+    def test_normalize(self):
+        for i, b in enumerate(["down", "up", "config"], 1):
+            for j, g in enumerate(
+                [
+                    "single",
+                    "release",
+                    "held",
+                    "double",
+                    "triple",
+                    "quadruple",
+                    "quintuple",
+                ]
+            ):
+                expected = b + "_" + g
+                self.assertEqual(event("mqtt", {"action": expected}), expected)
+                self.assertEqual(
+                    event(
+                        "zha",
+                        {
+                            "command": "button_%s_%s"
+                            % (
+                                i,
+                                [
+                                    "press",
+                                    "release",
+                                    "hold",
+                                    "double",
+                                    "triple",
+                                    "quad",
+                                    "quintuple",
+                                ][j],
+                            )
+                        },
+                    ),
+                    expected,
+                )
+                self.assertEqual(
+                    event(
+                        "zwave_js",
+                        dict(command_class=91, property_key="00" + str(i), value_raw=j),
+                    ),
+                    expected,
+                )
+
+    def test_duplicates(self):
+        d = Dedup()
+        self.assertFalse(d.accept("a", "up_single", 0, True))
+        self.assertTrue(d.accept("a", "up_single", 0))
+        self.assertFalse(d.accept("a", "up_single", 0.05))
+        self.assertTrue(d.accept("a", "up_single", 0.31))
+
+    def test_conversions(self):
+        self.assertEqual(
+            [duration(x) for x in [1, 60, 61, 180, 3600, 3601, 7200, 482400, 0]],
+            [1, 60, 62, 63, 120, 122, 122, 254, 255],
+        )
+        self.assertEqual(
+            [hue(c) for c in ["#ff0000", "#0000ff", "#ffffff"]], [0, 170, 255]
+        )
+        with self.assertRaises(ValueError):
+            duration(-1)
+
+    def test_protocols(self):
+        for p in ["mqtt", "zha", "zwave_js"]:
+            d = dict(proto=p, id="test", topic="mesh/name", uid="example")
+            for n in [0, 1, 7]:
+                args = command(d, n, "solid", "#ff0000", 60, 3)[2]
+                if p == "mqtt":
+                    self.assertEqual(args["topic"], "mesh/name/set")
+                    self.assertFalse(args["retain"])
+                    if n:
+                        self.assertEqual(
+                            json.loads(args["payload"])["individual_led_effect"]["led"],
+                            str(n),
+                        )
+                if p == "zha" and n:
+                    self.assertEqual(args["params"]["led_number"], n - 1)
+                if p == "zwave_js":
+                    self.assertEqual(args["parameter"], {0: 99, 1: 64, 7: 94}[n])
+                    self.assertEqual(args["value"]["0xff00"], 60)
+            with self.assertRaises(ValueError):
+                command(d, 1, "fast_siren", "#ffffff", 100, 1)
+
+    def test_animations(self):
+        self.assertEqual(len(BUILTINS), 14)
+        for a in BUILTINS.values():
+            self.assertTrue(frame(a, 0, LEDS, ["#ff0000"]))
+        self.assertEqual(
+            [
+                max(
+                    frame(BUILTINS["KITT Scanner"], i / 2, LEDS, []),
+                    key=lambda k: frame(BUILTINS["KITT Scanner"], i / 2, LEDS, [])[k][
+                        2
+                    ],
+                )
+                for i in [0, 6, 7, 12]
+            ],
+            [1, 7, 6, 1],
+        )
+
+    def test_echo(self):
+        self.assertEqual(rgb(lamp()), "#ff0000")
+        self.assertEqual(palette(["#ff0000", "#0000ff"], "blend")[0], "#800080")
+        self.assertEqual(palette(list(range(1, 11)), "rotate", 3)[-1], 10)
+        self.assertIsNone(palette([None, "#abcdef"], "manual")[0])
+
+    def test_level(self):
+        self.assertAlmostEqual(intensity([lamp(255), lamp(0)], "mean"), 50)
+        self.assertIsNone(
+            intensity(
+                [State("light.a", "on", {"supported_color_modes": ["onoff"]})], "mean"
+            )
+        )
+
+    def test_reserved(self):
+        a = (50, 1, True, {1: ("solid", "#ff0000", 60)}, 60)
+        b = (80, 2, False, {1: ("pulse", "#ffffff", 100)}, 3)
+        self.assertEqual(compose([a, b], [1], 50)[1][2], 30)
+        self.assertEqual(compose([a, b], [])[1][0], "pulse")
+
+    def test_reject_unknown(self):
+        for data in [
+            EMPTY | {"token": "no"},
+            EMPTY | {"animations": {"x": {"secret": 1}}},
+            EMPTY | {"theme": {"light": "invalid"}},
+        ]:
+            with self.assertRaises(ValueError):
+                validate(data)
+
+
+class Core(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        h = self.h = HomeAssistant(tmp.name)
+        self.e = e = Engine(
+            h,
+            AsyncMock(),
+            dict(config=deepcopy(EMPTY), revision=0, backups=[], vacation={}),
+        )
+        self.d = d = identify(device()) | dict(topic="home/demo", online=True, hw={})
+        e.devices = {"d": d}
+        self.s = e.cfg["switches"]["d"] = dict(
+            model=d["model"], rules=[], buttons=[], groups={}, reserved=[]
+        )
+        e.resources = {
+            "e:a": dict(
+                entity="light.a",
+                domain="light",
+                included=["area:a", "label:x", "floor:f"],
+            )
+        }
+        h.states.async_set("light.a", "on", dict(lamp().attributes))
+        self.calls = []
+
+        async def capture(call):
+            self.calls.append(dict(call.data))
+
+        for domain, action in [
+            ("light", "turn_on"),
+            ("light", "turn_off"),
+            ("mqtt", "publish"),
+        ]:
+            h.services.async_register(domain, action, capture)
+
+    async def asyncTearDown(self):
+        await self.e.close()
+
+    async def test_native(self):
+        register(self.e)
+        await self.h.services.async_call(
+            "flicker_fox",
+            "play_animation",
+            dict(switches=["d"], animation="Red Alert"),
+            blocking=True,
+        )
+        self.assertTrue(self.e.active["d"])
+        await self.h.services.async_call(
+            "flicker_fox", "stop_animation", dict(switches=["d"]), blocking=True
+        )
+        self.assertFalse(self.e.active["d"])
+
+    async def test_fresh(self):
+        for reg in (ar, fr, lr, dr, er):
+            await reg.async_load(self.h)
+        self.assertEqual(scan(self.h)[0], {})
+        floor = fr.async_get(self.h).async_create("Floor")
+        area = ar.async_get(self.h).async_create("Room", floor_id=floor.floor_id)
+        lab = lr.async_get(self.h).async_create("Tag")
+        self.assertEqual(
+            set(scan(self.h)[1]),
+            {"label:" + lab.label_id, "area:" + area.id, "floor:" + floor.floor_id},
+        )
+
+    async def test_new_and_removed(self):
+        for reg in (ar, fr, lr, dr, er):
+            await reg.async_load(self.h)
+        devices = {}
+        with patch.object(dr, "async_get", return_value=NS(devices=devices)):
+            self.assertFalse(scan(self.h)[0])
+            devices["a"] = device("zha")
+            self.assertEqual(len(scan(self.h)[0]), 1)
+            devices.clear()
+            self.assertFalse(scan(self.h)[0])
+            devices["b"] = device("zha")
+            self.assertEqual(len(scan(self.h)[0]), 1)
+
+    async def test_group_and_fixed(self):
+        for x in ["area:a", "label:x", "floor:f"]:
+            await self.e.lights(
+                "d",
+                dict(
+                    kind="apply",
+                    targets=[x],
+                    brightness=60,
+                    color="#ff0000",
+                    transition=2,
+                    effect="Glow",
+                ),
+            )
+            self.assertEqual(
+                self.calls[-1],
+                dict(
+                    entity_id="light.a",
+                    brightness_pct=60,
+                    rgb_color=[255, 0, 0],
+                    transition=2,
+                    effect="Glow",
+                ),
+            )
+        await self.e.lights(
+            "d", dict(kind="toggle", targets=["e:a"], fixed=True, brightness=75)
+        )
+        self.assertEqual(self.calls[-1], dict(entity_id="light.a"))
+
+    async def test_hold_release(self):
+        self.s["buttons"].append(
+            dict(
+                name="Dim",
+                enabled=True,
+                button="up",
+                gesture="held",
+                actions=[dict(kind="hold", targets=["e:a"], step=4)],
+            )
+        )
+        self.e.press("d", "up_held")
+        await asyncio.sleep(0.05)
+        self.e.press("d", "up_release")
+        await asyncio.sleep(0.66)
+        self.assertEqual(len(self.calls), 1)
+        before = self.e.desired("d", time.monotonic(), 11)
+        self.h.states.async_set("light.a", "on", dict(lamp(255).attributes))
+        self.assertNotEqual(before, self.e.desired("d", time.monotonic(), 11))
+
+    async def test_zone(self):
+        self.e.resources["e:z"] = dict(entity="zone.place", domain="zone")
+        self.s["rules"].append(
+            dict(
+                name="Arrive",
+                enabled=True,
+                source="e:z",
+                trigger="enter",
+                animation="Welcome Wiggle",
+                priority=50,
+                leds=LEDS,
+            )
+        )
+        self.h.states.async_set("zone.place", "1")
+        self.e.changed(
+            NS(
+                data=dict(
+                    old_state=State("zone.place", "0"),
+                    new_state=self.h.states.get("zone.place"),
+                )
+            )
+        )
+        self.assertTrue(self.e.active)
+
+    async def test_restore_and_reconnect(self):
+        self.s["rules"].append(
+            dict(
+                enabled=True,
+                trigger="status",
+                source="e:a",
+                state="on",
+                leds=LEDS,
+                animation="All Secure",
+                priority=5,
+            )
+        )
+        e = self.e
+        now = time.monotonic()
+        e.play("d", BUILTINS["Red Alert"], LEDS, 70, "alert")
+        await e.tick("d", now + 1, 11)
+        self.assertIn("fast_blink", self.calls[-1]["payload"])
+        await e.tick("d", now + 11, 11)
+        self.assertIn("solid", self.calls[-1]["payload"])
+        self.assertFalse(await e.tick("d", now + 12, 11))
+        e.invalidate("d")
+        self.assertTrue(await e.tick("d", now + 13, 11))
+        fresh = Engine(self.h, AsyncMock(), e.db)
+        fresh.resources = e.resources
+        fresh.devices = e.devices
+        self.assertEqual(fresh.desired("d", now + 14, 11)[0][0], "solid")
+
+    async def test_save_rollback(self):
+        new = deepcopy(self.e.cfg)
+        new["theme"]["dark"] = "indigo"
+        await operation(
+            self.e, dict(op="save", config=json.loads(json.dumps(new)), revision=0)
+        )
+        self.assertEqual(self.e.cfg, new)
+        with self.assertRaises(ValueError):
+            await operation(self.e, dict(op="save", config=EMPTY, revision=0))
+        await operation(self.e, dict(op="rollback", revision=1))
+        self.assertEqual(self.e.cfg["theme"], {})
+
+    async def test_vacation(self):
+        for k in ["localprotection", "smartbulbmode"]:
+            self.d["hw"][k] = dict(
+                writable=True, ref="e:" + k, title=k, domain="select"
+            )
+            self.e.resources["e:" + k] = dict(entity="select." + k)
+            self.h.states.async_set(
+                "select." + k, "Enabled", dict(options=["Enabled", "Disabled"])
+            )
+
+        async def change(c):
+            self.h.states.async_set(
+                c.data["entity_id"],
+                c.data["option"],
+                dict(options=["Enabled", "Disabled"]),
+            )
+
+        self.h.services.async_register("select", "select_option", change)
+        self.assertFalse(await self.e.vacation("d", True))
+        self.assertFalse(self.e.enabled("d"))
+        self.h.states.async_set("select.localprotection", "External")
+        with self.assertRaises(ValueError):
+            await self.e.vacation("d", False)
+        self.assertFalse(await self.e.vacation("d", False, True))
+
+    async def test_setup_unload_reload(self):
+        from custom_components.flicker_fox import async_setup_entry, async_unload_entry
+        from homeassistant.components.frontend import DATA_PANELS
+
+        for reg in (ar, fr, lr, dr, er):
+            await reg.async_load(self.h)
+        self.h.http = AsyncMock()
+        for i in range(2):
+            self.assertTrue(await async_setup_entry(self.h, None))
+            runtime = self.h.data["flicker_fox"]
+            self.assertTrue(self.h.data[DATA_PANELS]["flicker-fox"].require_admin)
+            self.assertIn("flicker_fox/manage", self.h.data["websocket_api"])
+            if not i:
+                await operation(
+                    runtime,
+                    dict(
+                        op="save",
+                        config=EMPTY | {"theme": {"light": "forest"}},
+                        revision=0,
+                    ),
+                )
+            self.assertEqual(runtime.cfg["theme"]["light"], "forest")
+            self.assertTrue(await async_unload_entry(self.h, None))
+            self.assertFalse(
+                self.h.services.has_service("flicker_fox", "play_animation")
+            )
+        self.h.http.async_register_static_paths.assert_awaited_once()
+
+    async def test_mqtt_lifecycle(self):
+        from homeassistant.components import mqtt
+
+        handlers = {}
+
+        async def subscribe(h, t, f):
+            handlers[t] = f
+            return lambda: handlers.pop(t)
+
+        with (
+            patch.object(mqtt, "async_subscribe", subscribe),
+            patch.object(
+                mqtt, "async_subscribe_connection_status", return_value=lambda: None
+            ),
+        ):
+            await self.e.subscribe("d", "home/demo")
+            deliver = handlers["home/demo"]
+            m = NS(topic="home/demo", retain=True, payload='{"action":"down_double"}')
+            deliver(m)
+            self.assertFalse(self.e.log)
+            m.retain = False
+            deliver(m)
+            deliver(m)
+            self.assertEqual(len(self.e.log), 1)
+            self.e.play("d", BUILTINS["Aurora"], LEDS, 50, "Aurora")
+            m.payload = '{"notificationComplete":"CONFIG_BUTTON_DOUBLE_PRESS"}'
+            deliver(m)
+            self.assertFalse(self.e.active)
+            with patch(
+                "custom_components.flicker_fox.engine.scan",
+                return_value=({"d": self.d | {"topic": "new/name"}}, {}),
+            ):
+                await self.e.refresh()
+                self.assertEqual(set(handlers), {"new/name", "new/name/action"})
+                await self.e.refresh()
+                self.assertEqual(len(handlers), 2)
+
+    async def test_all_presets_validate(self):
+        from custom_components.flicker_fox.schema import effect
+
+        for a in BUILTINS.values():
+            effect(a)
