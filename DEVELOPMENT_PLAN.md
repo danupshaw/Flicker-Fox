@@ -1,0 +1,64 @@
+# Flicker Fox — Development plan
+
+Smart Switch Management and Notification Center for Home Assistant.
+
+**Status (2026-12-13):** Approved planning; implementation on hold until the first Inovelli Blue VZM30-SN is installed and its actual capabilities can be inspected. Initial release v0.1.0 consolidates all previously proposed 0.1–0.9 features. No application release yet.
+
+## Initial scope and architecture
+- HACS custom integration, MIT license, local operation, dedicated responsive sidebar panel, UI configuration without mandatory YAML.
+- Discover only verified compatible Inovelli switches, across Zigbee2MQTT, ZHA and Z-Wave JS. Matter/Thread deferred. Initial hardware includes Blue VZM30-SN and VZM31-SN; add verified Red models through protocol adapters. Never assume all models expose identical capabilities.
+- Dynamically discover newly added switches without restart; inspect model, manufacturer, capabilities, availability and existing settings. No automatic changes until authorized.
+- Stable registry/device identity and persistent settings; do not hardcode installation-specific IDs or names. Handle renames, removals, reused IDs, new devices and ambiguous associations.
+- Use native HA areas, zones and labels (tags). Respect their actual semantics: areas and labels organize devices/entities and targets; geographic zones supply presence/location triggers or conditions, not fabricated device membership. Discover native registries dynamically; allow filtering, grouping and target selection where applicable.
+- Central backend rule/event engine preferred over hundreds of generated automations; expose native HA actions and support existing scripts/automations. Document behavior and export rules regardless of implementation.
+
+## User interface
+- Reuse/adapt Battery Buddy theme engine; inspect existing code first.
+- Professional purpose-built interface inspired by WiiM Home and ChatGPT iOS; not a generic device entity page. Consistent spacing, hierarchy, typography, accessible controls and responsive mobile/tablet/desktop design.
+- Top device dropdown by friendly device name, not individual entities. One extensive device configuration view at a time. Collapsible sections with meaningful summaries and saved expansion preferences, contextual controls, progressive disclosure, unsaved-change indication, floating Save and Back to Top controls.
+- Views: Overview, Button Manager, LED Manager, Animation Studio, Notification Rules, Profiles, Hardware, Vacation Mode, Backup & Restore, Settings/Diagnostics and Guide.
+
+## Button and automation builder
+- Select physical button (upper/lower/configuration), supported gesture (single through quintuple taps, hold, release as exposed by model), optional conditions, then one or more actions. Inspect actual hardware events before implementing; distinguish reserved firmware gestures.
+- Target individual HA lights, existing light groups, multiple targets, areas/labels where appropriate; scripts, scenes, automations and saved animations.
+- Explicit on/off/toggle, on or toggle-on with fixed brightness/color/color temperature/transition/effect regardless of prior settings, apply fixed state even when already on, relative brightness, hold/release dimming, scene activation. Offer retain-existing-settings option. Capability-aware fields and predictable group toggle semantics.
+- Independent paddles may control different light sets; configurable dimming direction and release behavior. Save activates rules; prevent duplicate subscriptions and conflicting actions.
+
+## LED manager and rule builder
+- Select individual LEDs, custom segment groups or whole bar; select HA entity/event/zone/button triggers and optional conditions; choose response (color, brightness, effect, duration, priority). Persistent state indicators for locks, doors, lights and arbitrary supported entities.
+- Color Echo: temporary match when lights turn on, optional continuous mirror, designated bulb, blended group, scene palette, automatic per-bulb LED mapping and manual mapping; handle fewer/more bulbs than LEDs with selectable distribution/rotation. Approximate colors within hardware gamut.
+- Brightness feedback: initialize from actual target brightness, track reported increases/decreases and external changes, show temporary level during dimming, stop on release, configurable timeout, recalculate current normal status afterward. Rate-limit/coalesce traffic and recover from missing release or unavailable devices.
+- Central notification priority engine with configurable priorities, reserved segments, temporary overrides, expiration and restoration of current state. Nighttime brightness; critical alerts can override ordinary status; no stale security indications after reconnect.
+
+## Animation Studio
+- Built-in and custom sequences, interactive preview, test on physical device, save reusable presets; configurable color, speed, brightness and duration subject to hardware capabilities.
+- Initial library: KITT Scanner (bouncing red scanner with fading trail), Welcome Wiggle (three-second excited door-opening animation), Color Echo, Celebration, Heartbeat, Aurora, Lighthouse, Red Alert, Blue Alert, Warp Drive, Power Up, Power Down, Goodbye, All Secure.
+- Prefer native effects; sequence custom effects only within tested traffic limits. Clearly distinguish previews from physical behavior.
+- All saved animations selectable in Flicker Fox builders and native HA visual automation/script actions (play/stop, target switches or LED groups, preset and optional overrides, priority/restoration). Other devices and integrations can trigger animations on compatible Inovelli targets without hardcoded dependencies.
+
+## Profiles, portability and backup
+- Save entire device configuration as preset; apply preset to new/existing device or copy directly from an existing device. Preview and remap target entities; validate compatibility before applying. Group/bulk operations, opt-in global notifications.
+- Download/export/import individual and complete configurations, presets, button automations, LED rules, custom animations, priorities, global settings and themes. Versioned portable format, validation, selective restore, remapping, no secrets, backups before major changes/imports/migrations and rollback.
+
+## Hardware management and Vacation Mode
+- Capability-aware smart bulb mode, local/remote protection, response delay, orientation, power restoration, LED defaults/scaling, energy reporting, firmware information and update availability, temperature/humidity/consumption where supported. Confirm changes affecting mains power.
+- Per-switch and bulk Vacation Mode: enable traditional physical relay operation for wired loads, suspend conflicting Flicker Fox rules, preserve prior configuration and provide one-click restoration. Clearly show mode and failures; respect manual changes during outages and reconcile on recovery rather than overwriting them.
+- Custom online mode-toggle gesture; model-specific offline instructions. Test physical switching with HA, MQTT and coordinator offline. Only wired loads can be controlled by relay; Hue power-restoration settings must support illumination. No promise of configurable offline gesture: Inovelli acknowledged forwarding user's request to firmware team, no implementation confirmed. Do not modify firmware.
+
+## Reliability and acceptance
+- Restart/reconnect recovery, availability monitoring, stale notification expiry, diagnostics and testing tools, user guide. Protect against conflicting rules and changes outside integration; preserve preferences.
+- Verify fresh installs, renames/reused IDs, added/removed devices, capability differences, backup/restore, profiles, UI responsiveness and usability, native HA actions, areas/labels/zone semantics, offline switching and recovery.
+- Inspect first installed Blue switch via Z2M. Test button events, LED effects/priority restoration, animation smoothness, brightness latency, traffic limits, restart/power interruption and offline fallback. Other protocol adapters require documentation and automated/mock tests; explicitly report unverified real hardware/model combinations. Do not claim physical validation without evidence.
+- Release only with synchronized manifest/version, README, release notes, tag/GitHub release, HACS update metadata and verification of actual installed version. Preserve settings/history. Include standard project disclaimer/warranty/support text approved by owner. Work is primary implementation environment; Codex only for concrete narrow blockers.
+
+## Hardware migration (before development)
+- First replace one KAUF switch, not Hue bulbs; retain Hue Bridge and existing bulb entities/groups/scenes. Audit switch-specific dependencies, backup HA, review Device Replacer mappings before applying; preserve compatible entity IDs, migrate button/LED rules, verify dashboards and behavior. Do not delete old device prematurely. Test reliability before purchasing remaining switches (suggested two weeks).
+- Device Replacer source/behavior not yet audited; no bulk changes authorized by this plan.
+
+## Deferred
+- Migration Assistant for switch replacement and portable remapping enhancements beyond initial backup/import support.
+- Matter/Thread and additional hardware families/models as separately approved.
+
+## Tracking
+- All above requirements approved or derived from approved design; implementation and testing remain pending.
+- Update this document with subsequent decisions, completed work, evidence, blockers and release status. No implementation until owner confirms first Inovelli installed.
