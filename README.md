@@ -1,5 +1,7 @@
 # Flicker Fox
 
+<img src="artwork/icons/02-retro-gadget-detective.png" alt="Flicker Fox detective fox icon" width="160">
+
 **Smart Switch Management and Notification Center for Home Assistant · v0.2.0**
 
 Use an Inovelli paddle to control a room of lights, display household status on individual LEDs, or welcome someone home with a short animation. The rules run locally in Home Assistant while the sidebar is closed.
