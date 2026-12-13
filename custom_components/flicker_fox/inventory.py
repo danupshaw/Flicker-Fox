@@ -1,6 +1,7 @@
 """Registry-backed references and separately confirmed hardware transactions."""
 
 import asyncio
+import time
 import hashlib
 import re
 
@@ -87,6 +88,10 @@ def scan(hass):
             entity=entry.entity_id,
             included=memberships,
             registry=entry.id,
+            group=entry.domain == "light"
+            and (
+                entry.platform == "group" or bool(st and st.attributes.get("entity_id"))
+            ),
         )
         d = by_id.get(entry.device_id)
         if not d or entry.platform != d["proto"]:
@@ -212,7 +217,7 @@ class Hardware:
                 errors.append(f"{k} · {exc}")
         return errors
 
-    async def vacation(self, key, enable, accept=False):
+    async def vacation(self, key, enable, accept=False, due=None):
         active = self.db["vacation"]
         d = self.describe(self.devices[key])
         if enable:
@@ -236,9 +241,13 @@ class Hardware:
                 )
                 snapshot[k] = [it["value"], off]
             active[key] = snapshot
+            self.db.setdefault("schedule", {})[key] = {"due": due, "state": "applying"}
             await self.store.async_save(self.db)
             self.cancel_device(key)
-            return await self.hardware(key, {k: v[1] for k, v in snapshot.items()})
+            errors = await self.hardware(key, {k: v[1] for k, v in snapshot.items()})
+            self.db["schedule"][key]["state"] = "review" if errors else "active"
+            await self.store.async_save(self.db)
+            return errors
         check(key in active, "No saved state")
         restore = {}
         for k, (before, expected) in active[key].items():
@@ -252,5 +261,51 @@ class Hardware:
         errors = [] if accept else await self.hardware(key, restore)
         if not errors:
             active.pop(key)
+            self.db.setdefault("schedule", {}).pop(key, None)
             await self.store.async_save(self.db)
         return errors
+
+    async def reconcile(self):
+        """Resume only an explicitly scheduled restoration with matching fresh state."""
+        async with self.lock:
+            for k, item in list(self.db.get("schedule", {}).items()):
+                if (
+                    item.get("state") != "active"
+                    or not item.get("due")
+                    or time.time() < item["due"]
+                ):
+                    continue
+                if k not in self.devices or not self.devices[k]["online"]:
+                    continue
+                actual = self.describe(self.devices[k])["hw"]
+                saved = self.db["vacation"].get(k, {})
+                if any(
+                    actual.get(n, {}).get("value") in (None, "unknown", "unavailable")
+                    for n in saved
+                ):
+                    continue
+                if any(
+                    self.value(actual[n]["ref"]).attributes.get("restored")
+                    for n in saved
+                ):
+                    continue
+                if any(actual[n]["value"] != v[1] for n, v in saved.items()):
+                    item["state"] = "review"
+                    self.note(
+                        "Guest Mode · changed externally. Review before restoring."
+                    )
+                    await self.store.async_save(self.db)
+                    continue
+                item["state"] = "restoring"
+                await self.store.async_save(self.db)
+                try:
+                    errors = await self.vacation(k, False)
+                except Exception as exc:
+                    errors = [str(exc)]
+                if errors:
+                    item["state"] = "review"
+                    await self.store.async_save(self.db)
+                self.note(
+                    "Guest restoration · "
+                    + ("; ".join(errors) if errors else "verified")
+                )

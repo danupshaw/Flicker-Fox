@@ -12,13 +12,13 @@ for name, effect, color, seconds in [
     ("Color Echo", "echo", "#ffffff", 6),
     ("Celebration", "colors", "#ff00bc", 10),
     ("Heartbeat", "pulse", "#ff1248", 8),
-    ("Aurora", "aurora", "#16ffbb", 12),
+    ("Aurora", "northern_lights", "#16ffbb", 12),
     ("Lighthouse", "slow_blink", "#ffffff", 12),
     ("Red Alert", "fast_blink", "#ff0000", 10),
     ("Blue Alert", "fast_blink", "#0044ff", 10),
     ("Warp Drive", "fast_rising", "#4200ff", 8),
-    ("Power Up", "medium_rising", "#00ff99", 4),
-    ("Power Down", "medium_falling", "#ff4400", 4),
+    ("Power Up", "fill_up", "#00ff99", 6),
+    ("Power Down", "fill_down", "#ff0000", 6),
     ("Goodbye", "slow_falling", "#aa33ff", 5),
     ("All Secure", "solid", "#00ff55", 5),
 ]:
@@ -91,14 +91,18 @@ def palette(colors, mode, step=0, count=7):
 
 def frame(a, t, indices, colors):
     effect = a["effect"]
-    c = a["color"]
-    level = a["level"]
+    c = a.get("color", "#ffffff")
+    level = a.get("level", 100)
     step = int(t * a.get("speed", 1) * 2)
     if effect == "sequence":
         frames = a["frames"]
-        f = frames[step % len(frames)]
+        elapsed = t * a.get("speed", 1) % sum(x.get("time", 0.5) for x in frames)
+        for f in frames:
+            elapsed -= f.get("time", 0.5)
+            if elapsed < 0:
+                break
         return {
-            i: ("solid", f["color"], level * f["level"] / 100)
+            i: (f.get("effect", "solid"), f["color"], level * f["level"] / 100)
             for i in indices
             if i in f["leds"]
         }
@@ -130,22 +134,42 @@ def frame(a, t, indices, colors):
             i: ("solid", c, level if (j + step) % 2 else level * 0.1)
             for j, i in enumerate(indices)
         }
-    if effect == "colors":
-        c = ["#ff1166", "#00ee77", "#0066ff", c][step % 4]
-        effect = "solid"
-    if effect == "meter":
+    if effect in ("colors", "northern_lights"):
+        shades = (
+            [c, "#005aff", "#ffee00", "#00dd88", "#ff3000", "#8a00ff", "#00edff"]
+            if effect == "colors"
+            else [c, "#00bfff", "#343aff", "#b100ff", "#1c42ff", "#00aacc", "#07ff55"]
+        )
+        shift = int(t * a.get("speed", 1) / (3 if effect == "colors" else 5))
         return {
             i: (
-                "solid",
-                c,
-                level * min(1, max(0, a["percent"] * len(indices) / 100 - j)),
+                "solid" if effect == "colors" else "pulse",
+                shades[(j + shift) % 7],
+                level,
             )
             for j, i in enumerate(indices)
+        }
+    if effect in ("fill_up", "fill_down"):
+        n = min(len(indices), int(t * a.get("speed", 1) / 0.65))
+        if effect == "fill_down":
+            n = len(indices) - n
+        return {i: ("solid", c, level if j < n else 0) for j, i in enumerate(indices)}
+    if effect == "individual":
+        return {
+            i: ("solid", v["color"], v["level"] if v["on"] else 0)
+            for i, v in enumerate(a["pixels"], 1)
         }
     return {i: (effect, c, level) for i in indices}
 
 
-def compose(layers, reserved, night=100):
+def meter(percent, level):
+    return {
+        i: ("solid", "#ffffff", level * min(1, max(0, percent / 100 * 7 - (i - 1))))
+        for i in range(1, 8)
+    }
+
+
+def compose(layers, reserved, night=100, segmented=False):
     """Higher priority wins. A persistent layer may own reserved pixels."""
     out = {}
     for priority, order, persistent, values, ttl in sorted(layers, key=lambda x: x[:2]):
@@ -153,7 +177,7 @@ def compose(layers, reserved, night=100):
             if i in reserved and not persistent and priority < 90:
                 continue
             out[i] = (e, c, round(l * night / 100), ttl)
-    if len(out) == 7 and len(set(out.values())) == 1:
+    if not segmented and len(out) == 7 and len(set(out.values())) == 1:
         return {0: out[1]}
     return {
         i: (e if e in PIXEL else "pulse", c, l, t) for i, (e, c, l, t) in out.items()

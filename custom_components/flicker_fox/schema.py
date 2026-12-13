@@ -1,6 +1,7 @@
 """Portable configuration. No arbitrary service data, credentials or MQTT topics."""
 
 import json
+import time
 import re
 from copy import deepcopy
 
@@ -20,6 +21,8 @@ ACTIONS = [
     "script",
     "automation",
     "play",
+    "led",
+    "local",
     "stop",
     "press",
     "vacation",
@@ -54,11 +57,11 @@ def bound(x, lo, hi):
 
 def ids(items):
     check(isinstance(items, list) and len(items) <= 256)
-    for item in items:
+    for index, item in enumerate(items, 1):
         check(
             isinstance(item, str)
             and re.fullmatch(r"(?:e|area|floor|label|device):[\w.-]+", item),
-            "Invalid reference",
+            f"Target {index} is missing or invalid. Choose a resource or remove this target.",
         )
 
 
@@ -74,7 +77,19 @@ def pixels(items):
 def effect(x):
     fields(x, "effect level seconds speed color frames mode targets palette")
     check(
-        x["effect"] in BAR + PIXEL + ["scanner", "wiggle", "colors", "echo", "sequence"]
+        x["effect"]
+        in BAR
+        + PIXEL
+        + [
+            "scanner",
+            "wiggle",
+            "colors",
+            "echo",
+            "sequence",
+            "northern_lights",
+            "fill_up",
+            "fill_down",
+        ]
         and x["effect"] != "clear_effect"
     )
     hue(x["color"])
@@ -91,7 +106,9 @@ def effect(x):
     if x["effect"] == "sequence":
         check(0 < len(x["frames"]) <= 128, "Add a frame")
     for f in x.get("frames", []):
-        fields(f, "leds color level")
+        fields(f, "leds color level time effect")
+        bound(f.get("time", 0.5), 0.25, 300)
+        check(f.get("effect", "solid") in PIXEL[:-1], "Choose a supported frame effect")
         pixels(f["leds"])
         hue(f["color"])
         bound(f["level"], 0, 100)
@@ -104,9 +121,14 @@ def button(r):
 def condition(r):
     label(r["name"])
     check(type(r["enabled"]) is bool)
-    for c in r.get("conditions", []):
-        fields(c, "source state op")
-        ids([c["source"]])
+    for ci, c in enumerate(r.get("conditions", []), 1):
+        fields(c, "source state op name")
+        if c.get("name"):
+            label(c["name"])
+        try:
+            ids([c.get("source")])
+        except ValueError as exc:
+            raise ValueError(f"Condition {ci} · select an entity or zone") from exc
         label(c["state"])
         check(c["op"] in ("is", "is not", "above", "below"))
 
@@ -144,30 +166,51 @@ def switch(s, library):
             check(pair not in seen, "Combine actions for duplicate gestures")
             seen.add(pair)
         check(b["actions"], "Add an action")
-        for a in b["actions"]:
+        for ai, a in enumerate(b["actions"], 1):
             fields(
                 a,
-                "kind targets fixed brightness color kelvin transition effect step interval animation group priority timeout aggregate",
+                "kind targets fixed brightness color kelvin transition effect step interval animation group priority timeout aggregate name leds response feedback indicator rate overrides nativeMove",
             )
+            if a.get("name"):
+                label(a["name"])
             k = a["kind"]
+            if "leds" in a:
+                pixels(a["leds"])
+                check(a["leds"] or a.get("group"), "Select at least one LED")
+            if k == "led":
+                effect(a["response"])
+            if k == "play" and a.get("animation") in library:
+                fields(a.get("overrides", {}), "color seconds level speed")
+                effect(library[a["animation"]] | a.get("overrides", {}))
+            check(type(a.get("nativeMove", False)) is bool)
+            if "rate" in a:
+                bound(a["rate"], 1, 100)
+            bound(a.get("indicator", 80), 0, 100)
+            check(type(a.get("feedback", True)) is bool)
             check(k in ACTIONS)
             check(type(a.get("fixed", False)) is bool)
             check(a.get("step", 1) != 0, "Step cannot be zero")
-            ids(a.get("targets", []))
-            if k not in ("play", "stop", "vacation"):
-                check(a.get("targets"), "Choose a target")
+            try:
+                ids(a.get("targets", []))
+            except ValueError as exc:
+                raise ValueError(f"Action {ai} · {a.get('name', k)} · {exc}") from exc
+            if k not in ("play", "stop", "vacation", "led", "local"):
+                check(
+                    a.get("targets"),
+                    f"Action {ai} · {a.get('name', k)} · choose a target",
+                )
             if k == "vacation":
                 check(
                     len(b["actions"]) == 1
                     and b["gesture"] in ("triple", "quadruple", "quintuple"),
-                    "Use a dedicated triple, quadruple or quintuple tap for Vacation Mode",
+                    "Use a dedicated triple, quadruple or quintuple tap for Guest Mode",
                 )
             if k == "hold":
                 check(b["gesture"] == "held", "Dimming requires Held")
             if k == "play":
-                check(a["animation"] in library, "Unknown animation")
+                check(a.get("animation") in library, "Choose an existing animation")
             if a.get("group"):
-                check(a["group"] in groups)
+                check(a["group"] in groups, "Choose an existing LED group")
             if a.get("color"):
                 hue(a["color"])
             if a.get("effect"):
@@ -205,7 +248,10 @@ def switch(s, library):
                 and r["event"] not in ("state_changed", "call_service", "*")
             )
         else:
-            ids([r["source"]])
+            try:
+                ids([r.get("source")])
+            except ValueError as exc:
+                raise ValueError("Select a notification source") from exc
         if r["trigger"] == "status" or r.get("state"):
             label(r["state"])
         check("response" in r, "Missing response")
@@ -229,7 +275,8 @@ def validate(data):
     check(
         data.keys() == EMPTY.keys() and len(json.dumps(data, allow_nan=False)) < 1500000
     )
-    fields(data["settings"], "start end night feedback")
+    fields(data["settings"], "start end night feedback retention")
+    retention(data)
     for k, v in data["settings"].items():
         bound(v, 0, 23 if k in ("start", "end") else 100)
     fields(data["theme"], "primary control light dark")
@@ -247,18 +294,52 @@ def validate(data):
     for name, a in data["animations"].items():
         label(name)
         check(name not in BUILTINS, "Choose a new name")
-        effect(a)
+        try:
+            effect(a)
+        except (ValueError, TypeError, KeyError) as err:
+            raise ValueError(f"Animation {name} · {err}") from err
     for section in ("profiles", "switches"):
         for name, s in data[section].items():
             label(name)
-            switch(s, BUILTINS | data["animations"])
+            try:
+                library = BUILTINS | data["animations"]
+                for item in ("buttons", "rules"):
+                    for i, r in enumerate(s.get(item, []), 1):
+                        try:
+                            switch(s | {"buttons": [], "rules": [], item: [r]}, library)
+                        except (ValueError, TypeError, KeyError) as ex:
+                            raise ValueError(
+                                f"{item} {i} · {r.get('name', 'unnamed')} · {ex}"
+                            ) from ex
+                switch(s, library)
+            except (ValueError, KeyError, TypeError) as err:
+                raise ValueError(f"{section} {name} · {err}") from err
     return deepcopy(data)
 
 
-def revision(current, new):
-    return {
-        "config": validate(new),
-        "backups": ([current["config"]] + current.get("backups", []))[:5],
-        "revision": current["revision"] + 1,
-        "vacation": current.get("vacation", {}),
-    }
+def retention(cfg):
+    n = cfg["settings"].get("retention", 5)
+    check(type(n) is int and 1 <= n <= 20, "Retain between 1 and 20 backups")
+    return n
+
+
+def archive(db, snapshot, reason):
+    count = retention(db["config"])
+    db["history"] = ([{"at": time.time(), "reason": reason}] + history(db))[:count]
+    db["backups"] = ([deepcopy(snapshot)] + db.get("backups", []))[:count]
+
+
+def history(db):
+    return [
+        *db.get("history", []),
+        *[
+            {"at": None, "reason": "Before upgrade"}
+            for _ in range(len(db.get("backups", [])) - len(db.get("history", [])))
+        ],
+    ]
+
+
+def revision(current, new, reason="Configuration saved"):
+    db = current | {"config": validate(new), "revision": current["revision"] + 1}
+    archive(db, current["config"], reason)
+    return db

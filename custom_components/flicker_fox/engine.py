@@ -8,7 +8,7 @@ from collections import deque
 from homeassistant.core import callback
 from homeassistant.util import dt as dt_util
 
-from .effects import BUILTINS, CLEAR, compose, frame, intensity, pending, rgb
+from .effects import BUILTINS, CLEAR, compose, frame, intensity, meter, pending, rgb
 from .inventory import Hardware, scan
 from .protocol import LEDS, Dedup, command, event
 from .schema import check
@@ -26,6 +26,11 @@ class Engine(Hardware):
         self.active = {}
         self.journal = None
         self.holds = {}
+        self.meters = {}
+        self.traffic = {}
+        self.fills = {}
+        self.guest_job = None
+        self.next_due = 0
         self.sent = {}
         self.next = {}
         self.subs = {}
@@ -72,17 +77,25 @@ class Engine(Hardware):
         offset = time.time() - time.monotonic()
         return {
             "revision": self.db["revision"],
+            "owned": {
+                k: [i for i, (_, expiry) in items.items() if expiry == float("inf")]
+                for k, items in self.sent.items()
+                if items
+            },
             "layers": [
                 (key, name, indices, a, p, seq, start + offset)
                 for key, layers in self.active.items()
                 for (name, indices), (a, p, seq, start) in layers.items()
-                if name not in ("meter", "Physical preview") and a["effect"] != "meter"
+                if name != "\x00test"
             ],
         }
 
     def resume(self, saved):
         if not saved or saved.get("revision") != self.db["revision"]:
             return
+        # Reconcile only indefinite firmware effects we actually owned.
+        for k, indices in saved.get("owned", {}).items():
+            self.sent[k] = {i: (None, 0) for i in indices}
         for key, name, indices, a, p, seq, start in saved["layers"]:
             age = time.time() - start
             if (
@@ -127,6 +140,7 @@ class Engine(Hardware):
         for key in old.keys() - self.devices.keys():
             self.cancel_device(key)
             self.sent.pop(key, None)
+            self.fills.pop(key, None)
         for k, (t, unsubs) in list(self.subs.items()):
             if self.devices.get(k, {}).get("topic") != t:
                 for f in unsubs:
@@ -247,7 +261,7 @@ class Engine(Hardware):
     async def toggle(self, k):
         async with self.lock:
             errors = await self.vacation(k, k not in self.db["vacation"])
-            self.note(errors or "Vacation mode toggled")
+            self.note(errors or "Guest mode toggled")
 
     def stop_hold(self, k, b):
         job = self.holds.pop((k, b), None)
@@ -258,6 +272,8 @@ class Engine(Hardware):
         for key, b in list(self.holds):
             if key == k:
                 self.stop_hold(k, b)
+        self.meters.pop(k, None)
+        self.fills.pop(k, None)
         if self.active.pop(k, None):
             self.checkpoint()
 
@@ -278,6 +294,20 @@ class Engine(Hardware):
     @callback
     def changed(self, e):
         old, new = e.data.get("old_state"), e.data.get("new_state")
+        if (
+            old
+            and new
+            and new.domain == "light"
+            and (
+                new.state != old.state
+                or new.attributes.get("brightness") != old.attributes.get("brightness")
+            )
+        ):
+            now = time.monotonic()
+            for m in self.meters.values():
+                if now < m["until"] or m["busy"]:
+                    if new.entity_id in m["members"]:
+                        m["until"] = now + m["linger"]
         if not new or (old and new.state == old.state):
             return
         for k, d in self.devices.items():
@@ -372,7 +402,27 @@ class Engine(Hardware):
             add(s, set())
         return list(bulbs.values())
 
-    async def lights(self, k, a):
+    def begin_meter(self, k, a, held=False):
+        if not a.get("feedback", True):
+            self.meters.pop(k, None)
+            return None
+        states = self.bulbs(a["targets"])
+        agg = a.get("aggregate", "mean")
+        pct = intensity(states, agg)
+        linger = a.get("timeout", 3)
+        m = self.meters[k] = dict(
+            targets=a["targets"],
+            aggregate=agg,
+            level=a.get("indicator", 80),
+            last=pct,
+            linger=linger,
+            until=time.monotonic() + linger,
+            busy=held,
+            members={s.entity_id for s in states},
+        )
+        return m
+
+    async def lights(self, k, a, progress=None):
         states = self.targets(a["targets"])
         check(states, "No available lights")
         kind = a["kind"]
@@ -380,23 +430,16 @@ class Engine(Hardware):
             kind == "toggle" and any(s.state == "on" for s in states)
         )
         if kind in ("step", "hold"):
-            pct = intensity(self.bulbs(a["targets"]), a.get("aggregate", "mean"))
-            check(pct is not None, "No brightness reported")
-            self.play(
-                k,
-                dict(
-                    effect="meter",
-                    color="#ffffff",
-                    level=80,
-                    percent=pct,
-                    targets=a["targets"],
-                    aggregate=a.get("aggregate", "mean"),
-                    seconds=a.get("timeout", 3),
-                ),
-                LEDS,
-                self.cfg["settings"].get("feedback", 70),
-                "meter",
-            )
+            if not any(
+                set(s.attributes.get("supported_color_modes") or [])
+                - {"onoff", "unknown"}
+                for s in states
+            ):
+                raise ValueError("No available dimmable lights")
+            if progress is None:
+                progress = self.begin_meter(k, a)
+            if progress:
+                progress["until"] = time.monotonic() + progress["linger"]
         for s in states:
             if not self.enabled(k):
                 return
@@ -406,7 +449,13 @@ class Engine(Hardware):
             if kind in ("step", "hold"):
                 if not modes:
                     continue
-                args["brightness_step_pct"] = a.get("step", 5)
+                step = a.get("step", 5)
+                if kind == "hold":
+                    if "rate" in a:
+                        step = (1 if step > 0 else -1) * max(1, round(a["rate"] * 0.5))
+                    if attrs.get("supported_features", 0) & 32:
+                        args["transition"] = min(0.45, a.get("interval", 0.5) * 0.85)
+                args["brightness_step_pct"] = step
             elif not off and (a.get("fixed") or kind == "apply"):
                 if modes and a.get("brightness"):
                     args["brightness_pct"] = a["brightness"]
@@ -429,6 +478,55 @@ class Engine(Hardware):
                 "light", "turn_off" if off else "turn_on", args, blocking=True
             )
 
+    async def native_hold(self, a):
+        # Only explicitly selected Z2M dimmer endpoints, never the event source by default.
+        targets = a.get("targets", [])
+        check(len(targets) == 1, "Choose one compatible dimmer for native movement")
+        key = targets[0]
+        endpoint = next(
+            (
+                d
+                for d in self.devices.values()
+                if d["proto"] == "mqtt"
+                and d["model"] in ("VZM30-SN", "VZM31-SN")
+                and d.get("topic")
+                and any(
+                    x["domain"] == "light" and x["ref"] == key for x in d["hw"].values()
+                )
+            ),
+            None,
+        )
+        state = self.value(key)
+        check(
+            endpoint
+            and state
+            and state.state == "on"
+            and set(state.attributes.get("supported_color_modes") or [])
+            - {"onoff", "unknown"},
+            "Native movement requires an on, dimmable Inovelli Zigbee2MQTT endpoint",
+        )
+
+        async def move(rate):
+            current = self.devices.get(endpoint["key"], endpoint)
+            if current.get("topic"):
+                await self.hass.services.async_call(
+                    "mqtt",
+                    "publish",
+                    dict(
+                        topic=current["topic"] + "/set",
+                        retain=False,
+                        payload=json.dumps({"brightness_move": rate}),
+                    ),
+                    blocking=True,
+                )
+
+        speed = max(1, min(254, round(a.get("rate", 30) * 2.54)))
+        try:
+            await move(speed if a.get("step", 5) > 0 else -speed)
+            await asyncio.sleep(12)
+        finally:
+            await move(0)
+
     async def execute(self, k, b):
         self.note("Executing · " + b["name"])
         hold = []
@@ -446,10 +544,20 @@ class Engine(Hardware):
                     {"entity_id": ids},
                     blocking=True,
                 )
+            elif kind == "local":
+                continue
+            elif kind == "led":
+                self.play(
+                    k,
+                    a["response"],
+                    self.group(k, a),
+                    a.get("priority", 60),
+                    "button · " + b["name"],
+                )
             elif kind == "play":
                 self.play(
                     k,
-                    self.animation(a["animation"]),
+                    self.animation(a["animation"]) | a.get("overrides", {}),
                     self.group(k, a),
                     a.get("priority", 60),
                     a["animation"],
@@ -465,9 +573,23 @@ class Engine(Hardware):
 
             async def dim(a):
                 until = time.monotonic() + 12
-                while self.enabled(k) and time.monotonic() < until:
-                    await self.lights(k, a)
-                    await asyncio.sleep(a.get("interval", 0.6))
+                progress = self.begin_meter(k, a, True)
+                try:
+                    if a.get("nativeMove"):
+                        await self.native_hold(a)
+                        return
+                    async with asyncio.timeout(12):
+                        while self.enabled(k) and time.monotonic() < until:
+                            await self.lights(k, a, progress)
+                            await asyncio.sleep(
+                                0.5 if "rate" in a else a.get("interval", 0.6)
+                            )
+                except TimeoutError:
+                    self.note("Hold safety cutoff")
+                finally:
+                    if progress:
+                        progress["busy"] = False
+                        progress["until"] = time.monotonic() + progress["linger"]
 
             async with asyncio.TaskGroup() as group:
                 for a in hold:
@@ -512,7 +634,7 @@ class Engine(Hardware):
             time.monotonic(),
         )
 
-        if a["effect"] != "meter":
+        if name != "\x00test":
             self.checkpoint()
 
     def stop(self, k, group=None, name=None):
@@ -526,11 +648,6 @@ class Engine(Hardware):
     def render(self, a, t, indices):
         refs = a.get("targets", [])
         colors = []
-        if a["effect"] == "meter":
-            p = intensity(self.bulbs(refs), a["aggregate"])
-            if p is None:
-                return {}
-            a = a | dict(percent=p)
         if a["effect"] == "echo":
             if a.get("mode") == "scene":
                 colors = a.get("palette", [])
@@ -556,6 +673,28 @@ class Engine(Hardware):
         if not self.enabled(k):
             return {}
         layers = []
+        fill = None
+        segmented = False
+        m = self.meters.get(k)
+        if m:
+            if not m["busy"] and now >= m["until"]:
+                self.meters.pop(k, None)
+            else:
+                pct = intensity(self.bulbs(m["targets"]), m["aggregate"])
+                if pct != m["last"]:
+                    m["last"] = pct
+                    m["until"] = now + m["linger"]
+                if pct is not None:
+                    segmented = True
+                    layers.append(
+                        (
+                            self.cfg["settings"].get("feedback", 70),
+                            self.serial + 1,
+                            False,
+                            meter(pct, m["level"]),
+                            20,
+                        )
+                    )
         for i, r in enumerate(self.rules(k, "status")):
             if self.is_state(r["source"], "is", r["state"]) and self.allowed(r):
                 a = (
@@ -575,7 +714,7 @@ class Engine(Hardware):
                         i - 10000,
                         True,
                         self.render(a, now, self.group(k, r)),
-                        60,
+                        0,
                     )
                 )
         for token, (a, p, seq, start) in list(self.active.get(k, {}).items()):
@@ -583,17 +722,81 @@ class Engine(Hardware):
             if a["seconds"] and t >= a["seconds"]:
                 self.active[k].pop(token)
                 continue
-            ttl = min(60, max(1, int(a["seconds"] - t + 0.99))) if a["seconds"] else 60
+            ttl = max(1, int(a["seconds"] - t + 0.999)) if a["seconds"] else 0
+            if a["effect"] in (
+                "fill_up",
+                "fill_down",
+                "individual",
+                "colors",
+                "northern_lights",
+            ):
+                segmented = True
+            if a["effect"] in ("fill_up", "fill_down") and len(token[1]) == 7:
+                fill = (seq, a, t, ttl, p)
             layers.append((p, seq, False, self.render(a, t, token[1]), ttl))
         s = self.cfg["settings"]
         start = s.get("start", 22)
         end = s.get("end", 7)
         night = (hour - start) % 24 < (end - start) % 24
-        return compose(
+        # A bar fill starts with one uniform base. Hold each boundary until
+        # its radio write completes. Higher priority owners can preempt any step.
+        if (
+            fill
+            and not self.config(k).get("reserved")
+            and (fill[4], fill[0]) == max((v[0], v[1]) for v in layers)
+        ):
+            seq, a, t, ttl, _ = fill
+            state = self.fills.get(k)
+            if not state or state[0] != seq:
+                self.fills[k] = state = (seq, 0, now)
+            _, count, at = state
+            sent = self.sent.get(k, {})
+            direction = a["effect"] == "fill_up"
+            prev = count if direction else 8 - count
+            if (
+                count < 7
+                and (prev in sent if count else 0 in sent)
+                and now - at >= 0.65 / a.get("speed", 1)
+            ):
+                count += 1
+                self.fills[k] = (seq, count, now)
+            level = round(a["level"] * (s.get("night", 100) if night else 100) / 100)
+            base = ("solid", a["color"], 0 if direction else level, ttl)
+            return {
+                0: base,
+                **{
+                    j + 1 if direction else 7 - j: (
+                        "solid",
+                        a["color"],
+                        level if direction else 0,
+                        ttl,
+                    )
+                    for j in range(count)
+                },
+            }
+        self.fills.pop(k, None)
+        if segmented and layers:
+            priority, _, persistent, values, _ = max(layers, key=lambda x: x[:2])
+            if (
+                len(values) == 7
+                and len(set(values.values())) == 1
+                and values[1][0] != "solid"
+                and (persistent or priority >= 90 or not self.config(k).get("reserved"))
+            ):
+                segmented = False
+        result = compose(
             layers,
             self.config(k).get("reserved", []),
             s.get("night", 100) if night else 100,
+            segmented,
         )
+
+        if m and segmented and result:
+            # The first packet shows the measured boundary. Avoid a white bottom-up chase.
+            edge = max((i for i, v in result.items() if v[2] > 0), default=1)
+            order = [edge, 1, 7, 3, 5, 2, 6, 4]
+            return {i: result[i] for i in order if i in result}
+        return result
 
     async def tick(self, k, now, hour):
         d = self.devices[k]
@@ -601,6 +804,11 @@ class Engine(Hardware):
             return False
         sent = self.sent.setdefault(k, {})
         want = self.desired(k, now, hour)
+        # Keep a pixel display segmented at 0% and 100%. Native firmware can expire
+        # timed notifications without a second clear packet.
+        for index, (_, expiry) in list(sent.items()):
+            if 0 < expiry <= now:
+                sent.pop(index)
         changes = list(pending(sent, want, now))
         if not changes:
             return False
@@ -614,10 +822,26 @@ class Engine(Hardware):
         self.written[k, i] = now
         self.next[k] = now + 3
         await self.hass.services.async_call(*command(d, i, *v), blocking=True)
+        was_static = sent.get(i, (None, 0))[1] == float("inf")
         if v == CLEAR:
             sent.pop(i, None)
         else:
-            sent[i] = (v[:3], now + (45 if v[3] == 60 else v[3] + 0.5))
+            from .protocol import duration
+
+            encoded = duration(v[3])
+            lifetime = (
+                float("inf")
+                if encoded == 255
+                else (encoded - 120) * 3600
+                if encoded > 120
+                else (encoded - 60) * 60
+                if encoded > 60
+                else encoded
+            )
+            sent[i] = (v[:3], now + lifetime)
+        if was_static != (sent.get(i, (None, 0))[1] == float("inf")):
+            self.checkpoint()
+        self.traffic[k] = self.traffic.get(k, 0) + 1
         self.next[k] = now + (0.6 if d["proto"] == "zwave_js" else 0.32)
         return True
 
@@ -627,6 +851,12 @@ class Engine(Hardware):
                 now = time.monotonic()
                 if self.dirty or now >= self.refresh_at:
                     await self.refresh()
+                if now >= self.next_due and (
+                    not self.guest_job or self.guest_job.done()
+                ):
+                    self.next_due = now + 10
+                    if self.db.get("schedule") and self.hass.is_running:
+                        self.guest_job = self.spawn(self.reconcile())
                 keys = list(self.devices)
                 for k in keys:
                     if await self.tick(k, now, dt_util.now().hour):

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import time
 import voluptuous as vol
 from homeassistant.components import frontend, panel_custom
 from homeassistant.components import websocket_api as ws
@@ -13,10 +14,20 @@ from homeassistant.helpers.storage import Store
 from .effects import BUILTINS
 from .engine import Engine
 from .protocol import BAR, LEDS, PIXEL
-from .schema import EMPTY, check, effect, pixels, revision, validate
+from .schema import (
+    EMPTY,
+    check,
+    effect,
+    pixels,
+    revision,
+    validate,
+    history,
+    archive,
+    bound,
+)
 
 DOMAIN = "flicker_fox"
-URL = "/flicker_fox_static/0.1.0/panel.js"
+URL = "/flicker_fox_static/0.2.0/panel.js"
 SERVICES = ("play_animation", "stop_animation")
 
 
@@ -130,6 +141,9 @@ async def operation(e, p):
             revision=e.db["revision"],
             vacation=e.db["vacation"],
             backups=len(e.db["backups"]),
+            history=history(e.db),
+            schedule=e.db.get("schedule", {}),
+            traffic=e.traffic,
             resources=e.resources,
             devices={k: e.describe(v) for k, v in e.devices.items()},
             builtins=BUILTINS,
@@ -141,12 +155,45 @@ async def operation(e, p):
         e.db["revision"] == p["revision"],
         "Configuration changed elsewhere. Reload before saving.",
     )
+    if op in ("download_backup", "delete_backup"):
+        i = p["index"]
+        check(
+            0 <= i < len(e.db["backups"]) and history(e.db)[i]["at"] == p["at"],
+            "Backups changed. Refresh first.",
+        )
+        if op == "download_backup":
+            return e.db["backups"][i]
+        check(p.get("confirmed") is True, "Confirm deletion")
+        e.db["history"] = history(e.db)
+        e.db["backups"].pop(i)
+        e.db["history"].pop(i)
+        await e.store.async_save(e.db)
+        return history(e.db)
     if op in ("save", "rollback"):
+        if op == "rollback" and "at" in p:
+            check(
+                history(e.db)[p["index"]]["at"] == p["at"],
+                "Backup changed. Refresh first.",
+            )
         new = p["config"] if op == "save" else e.db["backups"][p.get("index", 0)]
         for k, s in new["switches"].items():
             if k in e.devices:
                 check(e.devices[k]["model"] == s["model"], "Model mismatch")
-        db = revision(e.db, new)
+        try:
+            db = revision(
+                e.db,
+                new,
+                "Rollback"
+                if op == "rollback"
+                else "Imported configuration"
+                if p.get("imported")
+                else "Configuration saved",
+            )
+        except ValueError as err:
+            msg = str(err)
+            for key, d in e.devices.items():
+                msg = msg.replace("switches " + key, "Switch " + d["name"])
+            raise ValueError(msg) from err
         if any(
             a["kind"] == "vacation"
             for s in new["switches"].values()
@@ -191,8 +238,14 @@ async def operation(e, p):
                     for n, i in d["hw"].items()
                     if i["writable"] and i["value"] not in ("unknown", "unavailable")
                 }
-            e.db["backups"] = ([snapshot] + e.db["backups"])[:5]
+            archive(e.db, snapshot, "Physical settings reviewed")
             await e.store.async_save(e.db)
+        due = p.get("due")
+        if due is not None:
+            check(
+                type(due) in (float, int) and time.time() < due < 32503680000,
+                "Choose a future restoration time",
+            )
         for k in p["keys"]:
             try:
                 if op == "hardware":
@@ -200,7 +253,7 @@ async def operation(e, p):
                     result[k] = await e.hardware(k, p["changes"])
                 else:
                     result[k] = await e.vacation(
-                        k, p.get("enable", False), op == "keep"
+                        k, p.get("enable", False), op == "keep", due
                     )
             except Exception as exc:
                 result[k] = [str(exc)]
@@ -209,23 +262,38 @@ async def operation(e, p):
     check(e.enabled(k), "Unavailable or suspended")
     if op == "preview":
         a = p["animation"]
-        effect(a)
+        if a.get("effect") == "individual":
+            from .protocol import hue
+
+            check(len(a["pixels"]) == 7, "Seven LED positions required")
+            for x in a["pixels"]:
+                hue(x["color"])
+                bound(x["level"], 0, 100)
+                check(type(x["on"]) is bool)
+            bound(a["seconds"], 1, 120)
+        else:
+            effect(a)
         leds = p.get("leds", LEDS)
         pixels(leds)
+        check(leds, "Select at least one LED")
+        e.stop(k, name="\x00test")
         e.play(
             k,
-            a | {"seconds": min(15, a["seconds"] or 10)},
+            a | {"seconds": min(120, a["seconds"] or 10)},
             leds,
             85,
-            "Physical preview",
+            "\x00test",
         )
     elif op == "stop":
-        e.stop(k)
+        e.stop(k, name="\x00test")
+    elif op == "restore_display":
+        e.stop(k, name="\x00test")
+        e.meters.pop(k, None)
     elif op == "test":
         b = e.config(k)["buttons"][p["index"]]
         check(
             not any(a["kind"] == "vacation" for a in b["actions"]),
-            "Use Vacation Mode to test electrical changes",
+            "Use Guest Mode to test electrical changes",
         )
         check(e.allowed(b), "Conditions not met")
         e.spawn(e.execute(k, b))
@@ -255,6 +323,11 @@ async def async_setup_entry(hass, entry):
     if db is None:
         db = dict(config=EMPTY, revision=0, backups=[], vacation={})
     validate(db["config"])
+    if db.get("format", 1) == 1:
+        if db["revision"] or db["config"] != EMPTY:
+            archive(db, db["config"], "Before 0.2.0 upgrade")
+        db["format"] = 2
+        await store.async_save(db)
     if not hass.data.get(DOMAIN + "_registered"):
         await hass.http.async_register_static_paths(
             [StaticPathConfig(URL, str(Path(__file__).with_name("panel.js")), False)]

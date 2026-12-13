@@ -2,7 +2,16 @@
 
 Smart Switch Management and Notification Center for Home Assistant.
 
-**Status (2026-12-13)** · v0.1.0 implementation and acceptance record below. Initial hardware installed. Physical acceptance remains open.
+**Status (2026-12-13)** · v0.2.0 corrective release. The initial implementation record remains below.
+
+## v0.2.0 implementation and acceptance
+
+- Button Manager groups existing records by physical control and gesture. The editor retains parallel assignments, drafts, names, stable target references and disabled states. Signed values retain direction. New holds vary adjustment size with speed.
+- Notification and animation editors support segment previews and testing. The live meter has a separate lifetime and follows actual light reports. Test cancellation preserves other owners.
+- Guest Mode preserves legacy recovery data and supports scheduled and indefinite operation. Reconcile overdue restoration against readback. Keep hardware application separate from software imports.
+- Profiles distinguish saving, applying and copying. Restore accepts prior exports. Validation identifies incomplete references. History records reasons and times when available.
+- Permanent engineering standard — prefer equivalent onboard operation. Leave relay settings and existing bindings alone. Use native timing and avoid unchanged writes. Coalesce frame updates, respect per-transport limits and verify packet counts in regression tests.
+- Automated verification includes HA Core, adapter simulations, migration, scheduler and traffic checks, and browser review of eleven views at three widths. The [acceptance checklist](GUIDE.md#physical-acceptance-checklist) tracks physical work. Real iPhone safe areas, new effects, relay readback and live radio timing remain unverified. Earlier MQTT hardware findings do not establish ZHA or Z-Wave JS operation.
 
 ## Initial scope and architecture
 - HACS custom integration, MIT license, local operation, dedicated responsive sidebar panel, UI configuration without mandatory YAML.
@@ -16,7 +25,7 @@ Smart Switch Management and Notification Center for Home Assistant.
 - Reuse/adapt Battery Buddy theme engine; inspect existing code first.
 - Professional purpose-built interface inspired by WiiM Home and ChatGPT iOS; not a generic device entity page. Consistent spacing, hierarchy, typography, accessible controls and responsive mobile/tablet/desktop design.
 - Top device dropdown by friendly device name, not individual entities. One extensive device configuration view at a time. Collapsible sections with meaningful summaries and saved expansion preferences, contextual controls, progressive disclosure, unsaved-change indication, floating Save and Back to Top controls.
-- Views: Overview, Button Manager, LED Manager, Animation Studio, Notification Rules, Profiles, Hardware, Vacation Mode, Backup & Restore, Settings/Diagnostics and Guide.
+- Views: Overview, Button Manager, LED Manager, Animation Studio, Notification Rules, Profiles, Hardware, Guest Mode, Backup & Restore, Settings/Diagnostics and Guide.
 
 ## Button and automation builder
 - Select physical button (upper/lower/configuration), supported gesture (single through quintuple taps, hold, release as exposed by model), optional conditions, then one or more actions. Inspect actual hardware events before implementing; distinguish reserved firmware gestures.
@@ -40,9 +49,9 @@ Smart Switch Management and Notification Center for Home Assistant.
 - Save entire device configuration as preset; apply preset to new/existing device or copy directly from an existing device. Preview and remap target entities; validate compatibility before applying. Group/bulk operations, opt-in global notifications.
 - Download/export/import individual and complete configurations, presets, button automations, LED rules, custom animations, priorities, global settings and themes. Versioned portable format, validation, selective restore, remapping, no secrets, backups before major changes/imports/migrations and rollback.
 
-## Hardware management and Vacation Mode
+## Hardware management and Guest Mode
 - Capability-aware smart bulb mode, local/remote protection, response delay, orientation, power restoration, LED defaults/scaling, energy reporting, firmware information and update availability, temperature/humidity/consumption where supported. Confirm changes affecting mains power.
-- Per-switch and bulk Vacation Mode: enable traditional physical relay operation for wired loads, suspend conflicting Flicker Fox rules, preserve prior configuration and provide one-click restoration. Clearly show mode and failures; respect manual changes during outages and reconcile on recovery rather than overwriting them.
+- Per-switch and bulk Guest Mode: enable traditional physical relay operation for wired loads, suspend conflicting Flicker Fox rules, preserve prior configuration and provide one-click restoration. Clearly show mode and failures; respect manual changes during outages and reconcile on recovery rather than overwriting them.
 - Custom online mode-toggle gesture; model-specific offline instructions. Test physical switching with HA, MQTT and coordinator offline. Only wired loads can be controlled by relay; Hue power-restoration settings must support illumination. No promise of configurable offline gesture: Inovelli acknowledged forwarding user's request to firmware team, no implementation confirmed. Do not modify firmware.
 
 ## Reliability and acceptance
@@ -69,7 +78,7 @@ The initial implementation is in custom_components/flicker_fox. The [guide](GUID
 | Rules | Central conditions and actions, group toggle, relative and held software dimming, live meter, zone counts, native animation actions | Physical timing and lost-release checks. Arbitrary service payloads run through HA scripts. |
 | LEDs | Segments, priority, reservations, night scaling, broadcasts, expiry, restart journal, Color Echo, 14 presets and frame editor | KITT and Wiggle use native approximations. Physical smoothness, traffic and color accuracy remain unmeasured. Scene palette is user-defined. |
 | Configuration | Profiles, bulk same-model staging, reference mapping, JSON validation, selective import, backups, rollback | Hardware snapshots cover exposed writable controls. Electrical application is separately confirmed. Cross-installation field and entity mapping still needs hands-on testing. No earlier released schema exists to migrate. |
-| Hardware | Readback, suspension, Vacation Mode and online shortcut, offline documentation | First Blue MQTT device inspected read-only. No live writes, load tests, outage tests or firmware changes. ZHA and Z-Wave JS use simulated hardware only. |
+| Hardware | Readback, suspension, Guest Mode and online shortcut, offline documentation | First Blue MQTT device inspected read-only. No live writes, load tests, outage tests or firmware changes. ZHA and Z-Wave JS use simulated hardware only. |
 | Interface | Eleven sidebar views, adapted Battery Buddy palettes, preview, admin access and draft protection | Chromium fixture review at 375, 768 and 1366 px. Verify iOS WebView, live HA action picker, and installed Marketplace version on a real installation. |
 
 Local automated checks cover 29 Python tests, including HA Core setup/unload/reload, state and service calls, plus 33 responsive view checks. Run the commands in [.github/workflows/verify.yml](.github/workflows/verify.yml) for the release environment. Unverified physical behaviors remain acceptance work for v0.1.0. The separate hardware migration is outside this installation package.

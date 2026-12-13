@@ -1,6 +1,6 @@
 # Flicker Fox
 
-**Smart Switch Management and Notification Center for Home Assistant · v0.1.0**
+**Smart Switch Management and Notification Center for Home Assistant · v0.2.0**
 
 Use an Inovelli paddle to control a room of lights, display household status on individual LEDs, or welcome someone home with a short animation. The rules run locally in Home Assistant while the sidebar is closed.
 
@@ -10,15 +10,19 @@ Use an Inovelli paddle to control a room of lights, display household status on 
 - Copy a configuration between matching switches, review the targets and export a backup.
 - Review available hardware settings and temporarily restore conventional control on compatible wired loads.
 
+## New in 0.2.0
+
+Browse all seven gestures per button, search targets, test individual LEDs and schedule Guest Mode. Brightness feedback now follows the controlled lights throughout a hold. [See the upgrade notes](RELEASE_NOTES.md). Keep your existing integration entry when updating.
+
 ## Installation
 
 1. Back up Home Assistant. Use Core 2025.12 or later with a supported switch already paired through Zigbee2MQTT, ZHA or Z-Wave JS.
 2. Open HACS or Marketplace, open **Custom repositories** and add `https://github.com/danupshaw/Flicker-Fox` as **Integration**.
-3. Download **Flicker Fox 0.1.0**. Restart Home Assistant when convenient.
+3. Download **Flicker Fox 0.2.0**. Restart Home Assistant when convenient.
 4. Open **Settings → Devices & services → Add integration → Flicker Fox**. Confirm setup and open the administrator sidebar. Refresh the browser once if necessary.
 5. Choose a switch and check **Hardware**. Start with a short **Animation Studio** preview. Setup does not change relay settings.
 
-For manual installation, extract the [release ZIP](https://github.com/danupshaw/Flicker-Fox/releases/tag/v0.1.0) and copy the complete `custom_components/flicker_fox` folder into the matching directory under the Home Assistant configuration folder. Continue with the restart and setup steps.
+For manual installation, extract the [release ZIP](https://github.com/danupshaw/Flicker-Fox/releases/tag/v0.2.0) and copy the complete `custom_components/flicker_fox` folder into the matching directory under the Home Assistant configuration folder. Continue with the restart and setup steps.
 
 ## Before using the switch
 
