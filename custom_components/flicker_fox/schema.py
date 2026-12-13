@@ -80,6 +80,7 @@ def effect(x):
     hue(x["color"])
     bound(x["level"], 0, 100)
     bound(x.get("speed", 1), 0.25, 4)
+    bound(x["seconds"], 0, 482400)
     duration(x["seconds"])
     ids(x.get("targets", []))
     if x.get("mode") == "manual":
@@ -111,14 +112,17 @@ def condition(r):
 
 
 def switch(s, library):
-    fields(s, "buttons rules groups reserved global model hardware")
+    fields(s, "buttons rules groups reserved global model hardware echo")
     check(
         all(isinstance(s.get(key), list) for key in ("buttons", "rules", "reserved"))
         and isinstance(s.get("groups"), dict),
         "Incomplete device",
     )
     check(type(s.get("global")) is bool)
+    check(isinstance(s.get("hardware", {}), dict))
     check(s.get("model") in ("VZM30-SN", "VZM31-SN", "VZW30-SN", "VZW31-SN"))
+    ids(s.get("echo", {}).get("targets", []))
+    fields(s.get("echo", {}), "targets")
     pixels(s.get("reserved", []))
     for k, v in s.get("hardware", {}).items():
         label(k)
@@ -147,6 +151,8 @@ def switch(s, library):
             )
             k = a["kind"]
             check(k in ACTIONS)
+            check(type(a.get("fixed", False)) is bool)
+            check(a.get("step", 1) != 0, "Step cannot be zero")
             ids(a.get("targets", []))
             if k not in ("play", "stop", "vacation"):
                 check(a.get("targets"), "Choose a target")
@@ -176,7 +182,7 @@ def switch(s, library):
                 ("priority", 0, 100),
                 ("timeout", 1, 60),
             ]:
-                if a.get(key) != None:
+                if key in a:
                     bound(a[key], lo, hi)
     for r in s.get("rules", []):
         fields(

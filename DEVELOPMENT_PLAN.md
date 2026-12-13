@@ -2,7 +2,7 @@
 
 Smart Switch Management and Notification Center for Home Assistant.
 
-**Status (2026-12-13):** Approved planning; implementation on hold until the first Inovelli Blue VZM30-SN is installed and its actual capabilities can be inspected. Initial release v0.1.0 consolidates all previously proposed 0.1–0.9 features. No application release yet.
+**Status (2026-12-13)** · v0.1.0 implementation and acceptance record below. Initial hardware installed. Physical acceptance remains open.
 
 ## Initial scope and architecture
 - HACS custom integration, MIT license, local operation, dedicated responsive sidebar panel, UI configuration without mandatory YAML.
@@ -59,6 +59,17 @@ Smart Switch Management and Notification Center for Home Assistant.
 - Migration Assistant for switch replacement and portable remapping enhancements beyond initial backup/import support.
 - Matter/Thread and additional hardware families/models as separately approved.
 
-## Tracking
-- All above requirements approved or derived from approved design; implementation and testing remain pending.
-- Update this document with subsequent decisions, completed work, evidence, blockers and release status. No implementation until owner confirms first Inovelli installed.
+## Implementation and verification · v0.1.0
+
+The initial implementation is in custom_components/flicker_fox. The [guide](GUIDE.md) records supported paths, recovery semantics, limits and the physical checklist. Publication is gated by the release workflow. The [release page](https://github.com/danupshaw/Flicker-Fox/releases/tag/v0.1.0) and workflow log are authoritative for the published tag and download.
+
+| Area | Implemented | Outstanding verification and limits |
+| --- | --- | --- |
+| Discovery | Manufacturer/model filtering, registry references, refresh, MQTT topic resolution and subscriptions, ZHA and Z-Wave JS events | Verify discovery payloads, gesture direction and completion behavior on each firmware. Reused controller node identities require manual review. |
+| Rules | Central conditions and actions, group toggle, relative and held software dimming, live meter, zone counts, native animation actions | Physical timing and lost-release checks. Arbitrary service payloads run through HA scripts. |
+| LEDs | Segments, priority, reservations, night scaling, broadcasts, expiry, restart journal, Color Echo, 14 presets and frame editor | KITT and Wiggle use native approximations. Physical smoothness, traffic and color accuracy remain unmeasured. Scene palette is user-defined. |
+| Configuration | Profiles, bulk same-model staging, reference mapping, JSON validation, selective import, backups, rollback | Hardware snapshots cover exposed writable controls. Electrical application is separately confirmed. Cross-installation field and entity mapping still needs hands-on testing. No earlier released schema exists to migrate. |
+| Hardware | Readback, suspension, Vacation Mode and online shortcut, offline documentation | First Blue MQTT device inspected read-only. No live writes, load tests, outage tests or firmware changes. ZHA and Z-Wave JS use simulated hardware only. |
+| Interface | Eleven sidebar views, adapted Battery Buddy palettes, preview, admin access and draft protection | Chromium fixture review at 375, 768 and 1366 px. Verify iOS WebView, live HA action picker, and installed Marketplace version on a real installation. |
+
+Local automated checks cover 29 Python tests, including HA Core setup/unload/reload, state and service calls, plus 33 responsive view checks. Run the commands in [.github/workflows/verify.yml](.github/workflows/verify.yml) for the release environment. Unverified physical behaviors remain acceptance work for v0.1.0. The separate hardware migration is outside this installation package.

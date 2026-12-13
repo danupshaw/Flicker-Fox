@@ -119,7 +119,7 @@ main,.top{max-width:1040px;padding:18px 26px;margin:auto}
 main{padding-bottom:130px}
 .top{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 .top label{flex:1;min-width:155px}
-.logo{font-size:21px;letter-spacing:-.7px;font-weight:750;display:flex;align-items:center;gap:9px}
+.logo{padding:0;border:none;color:var(--ink);background:transparent;font-size:21px;letter-spacing:-.7px;font-weight:750;display:flex;align-items:center;gap:9px}
 .logo i{height:25px;width:6px;border-radius:3px;background:linear-gradient(#ff702e,#ffba54);box-shadow:8px 0 var(--blue);margin-right:10px}
 h1,h2,h3,p{margin:0 0 10px}h1{font-size:29px;letter-spacing:-1px;line-height:1.2;margin-bottom:18px}h2{font-size:21px;letter-spacing:-.5px}h3{font-size:17px}
 p,small,.muted{color:var(--soft)}small{font-size:13px}
@@ -139,7 +139,7 @@ button.danger,.bad{color:var(--error-color)}
 .good{color:var(--success-color)}.warn{color:var(--warning-color)}
 input,select{display:block;width:100%;margin-top:5px}
 input[type=checkbox]{width:22px;height:22px;min-height:0;accent-color:var(--blue);margin:0}
-input[type=color]{padding:4px}
+input[type=color],input[type=range]{padding:4px}
 label{display:block;font-weight:550;font-size:14px;margin-bottom:12px}
 .top label{margin:0}.top select{margin:0}
 .check{display:flex;align-items:center;gap:10px;min-height:46px}
@@ -228,6 +228,7 @@ class FoxPanel extends HTMLElement {
   async load() {
     const data = await this.api("get");
     if (this.dirty && this.data) return;
+    this.bulk = this.bulk.filter((k) => data.devices[k]);
     this.data = data;
     this.cfg = copy(data.config);
     if (!data.devices[this.key]) this.key = Object.keys(data.devices)[0];
@@ -342,15 +343,21 @@ class FoxPanel extends HTMLElement {
     return this.input(o, k, t, null, "color", { default: "#ffffff" });
   }
   section(id, t, sub, body, open = false) {
-    const key = "ff." + this.page + "." + id;
+    const key = "ff." + (this.key || "all") + "." + this.page + "." + id;
     return `<details data-key="${esc(key)}" ${(localStorage.getItem(key) ?? String(open)) === "true" ? "open" : ""}><summary>${esc(t)}<small>${esc(sub)}</small></summary>${body}</details>`;
   }
   refs(dom = "", multi = false) {
+    const useful = multi
+      ? new Set(
+          Object.values(this.data.resources)
+            .filter((x) => x.domain === dom)
+            .flatMap((x) => x.included || []),
+        )
+      : new Set();
     const r = Object.entries(this.data.resources)
       .filter(([k, v]) =>
         dom
-          ? dom.split(" ").includes(v.domain) ||
-            (multi && ["area", "floor", "label", "device"].includes(v.domain))
+          ? dom.split(" ").includes(v.domain) || (multi && useful.has(k))
           : k.startsWith("e:"),
       )
       .sort((a, b) => a[1].name.localeCompare(b[1].name));
@@ -542,6 +549,7 @@ class FoxPanel extends HTMLElement {
 
   led() {
     let s = this.s;
+    s.echo ??= { targets: [] };
     return (
       `<div class="hero">${switchArt}<div><h2>Seven segments</h2><p>LED 1 is at the bottom. Reserved segments stay available to household status and alerts at priority 90 or higher.</p>${this.btn("Create notification", () => this.go(4), "primary")}</div></div>` +
       this.section(
@@ -550,6 +558,14 @@ class FoxPanel extends HTMLElement {
         s.reserved.join(", ") || "None",
         this.dots(s.reserved) +
           this.check(s, "global", "Receive broadcasts from other switches"),
+        true,
+      ) +
+      this.section(
+        "echo",
+        "Color Echo sources",
+        "Default lights for the built-in animation",
+        "<p>Choose one light or distribute a group across the bar. Saved copies can have independent sources.</p>" +
+          this.targets(s.echo),
         true,
       ) +
       this.section(
@@ -783,7 +799,7 @@ class FoxPanel extends HTMLElement {
    },
    "primary",
  )}</div></div>
- ${builtin ? "<p>Copy to change speed, intensity, duration or colors. Color Echo needs light sources in a saved copy.</p>" : this.section("studio", "Edit animation", "Reusable across compatible switches", this.settings(a, true) + this.edit("Delete preset", () => delete this.cfg.animations[this.choice], "danger"), true)}
+ ${builtin ? "<p>Copy to change speed, intensity, duration or colors. Choose default Color Echo lights in LED Manager.</p>" : this.section("studio", "Edit animation", "Reusable across compatible switches", this.settings(a, true) + this.edit("Delete preset", () => delete this.cfg.animations[this.choice], "danger"), true)}
  <p>Preview is illustrative. Native effects run at firmware speed. Complex sequences use a slower approximation on the physical bar and may skip frames.</p>`;
   }
   animate() {
@@ -885,6 +901,42 @@ class FoxPanel extends HTMLElement {
                     : /power|report/.test(k)
                       ? "Review units before changing reports or restoration."
                       : "";
+        if (
+          it.domain === "number" &&
+          /led/.test(k) &&
+          /color/.test(k) &&
+          it.max === 255
+        ) {
+          const control = this.bind((el) => {
+            a.v = Math.round((Number(el.value) * 254) / 359);
+            el.nextElementSibling.textContent = el.value + "°";
+          });
+          body +=
+            '<label>Hue<input data-change="' +
+            control +
+            '" type="range" min="0" max="359" style="accent-color:var(--blue);background:linear-gradient(90deg,red,yellow,lime,cyan,blue,magenta,red)" value="' +
+            Math.round((Math.min(254, Number(v)) * 359) / 254) +
+            '"><span></span></label>';
+          body += this.btn(
+            /led[1-7]/.test(k) ? "Inherit bar color" : "White",
+            () =>
+              this.physical(
+                "hardware",
+                [this.key],
+                { changes: { [k]: 255 } },
+                t + " → default or white",
+              ),
+          );
+        }
+        if (it.domain === "number" && /intensity/.test(k) && it.max === 101)
+          body += this.btn("Inherit bar intensity", () =>
+            this.physical(
+              "hardware",
+              [this.key],
+              { changes: { [k]: 101 } },
+              t + " → inherit",
+            ),
+          );
         body +=
           `<small>${description}</small>` +
           this.input(
@@ -1178,6 +1230,7 @@ class FoxPanel extends HTMLElement {
           reserved: true,
           global: true,
           hardware: true,
+          echo: true,
           animations: true,
           profiles: true,
           settings: true,
@@ -1242,6 +1295,7 @@ class FoxPanel extends HTMLElement {
                 "groups",
                 "global",
                 "hardware",
+                "echo",
               ])
                 if (this.parts[f] && f in v) target[f] = v[f];
             }
@@ -1383,7 +1437,7 @@ class FoxPanel extends HTMLElement {
         "offline",
         "Offline recovery",
         "Check the exact model before acting",
-        '<p>VZM30-SN and VZM31-SN · hold the lower paddle and tap config four times, continuing to hold until blue to disable Smart Bulb Mode. Upper paddle with four taps until yellow enables it. Local protection and bulb power-up preferences still matter.</p><p>Other models · use the exact model guide. Only a wired load can be controlled without the hub. No firmware shortcut is assumed.</p><a href="https://github.com/danupshaw/Flicker-Fox/blob/main/GUIDE.md" target="_blank" rel="noopener">Open guide and compatibility matrix</a>',
+        '<p>VZM30-SN, VZM31-SN, VZW30-SN and VZW31-SN · hold the lower paddle and tap config four times, continuing to hold until blue to disable Smart Bulb Mode. Upper paddle with four taps until yellow enables it. Local protection and bulb power-up preferences still matter.</p><p>Check the model guide for local protection. Only a wired load can be controlled without the hub. No firmware shortcut is assumed.</p><a href="https://github.com/danupshaw/Flicker-Fox/blob/main/GUIDE.md" target="_blank" rel="noopener">Open guide and compatibility matrix</a>',
         true,
       )
     );
@@ -1450,7 +1504,7 @@ class FoxPanel extends HTMLElement {
             ][this.page]
           ]();
     const draft = this.h.connection.flickerFoxDraft;
-    this.root.innerHTML = `<style>${css}</style><header><div class="top"><div class="logo"><i></i>Flicker Fox</div>${pick}${nav}</div></header><main>
+    this.root.innerHTML = `<style>${css}</style><header><div class="top"><button aria-label="Open Home Assistant menu" class="logo" data-click="${this.bind(() => this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true })))}"><i></i>Flicker Fox</button>${pick}${nav}</div></header><main>
  ${d ? `<p class="${this.data.vacation[this.key] ? "warn" : d.online && d.ready ? "good" : "bad"}">● ${this.data.vacation[this.key] ? "Rules suspended" : !d.online ? "Unavailable" : !d.ready ? "LED commands unavailable · check adapter" : "Reporting"} · ${esc(d.model)}</p>` : ""}
  ${draft && !this.dirty && draft.revision === this.data.revision ? this.edit("Recover unsaved changes", () => (this.cfg = copy(draft.cfg))) : ""}
  <h1>${views[this.page]}</h1>${content}
@@ -1478,7 +1532,9 @@ class FoxPanel extends HTMLElement {
       el.onclick = () => invoke(el.dataset.click, el);
     for (let el of this.root.querySelectorAll("[data-change]"))
       el[
-        el.matches("input[type=text],input[type=number],input[type=color]")
+        el.matches(
+          "input[type=text],input[type=number],input[type=color],input[type=range]",
+        )
           ? "oninput"
           : "onchange"
       ] = () => invoke(el.dataset.change, el);

@@ -24,6 +24,7 @@ class Engine(Hardware):
         self.log = deque(maxlen=80)
         self.written = {}
         self.active = {}
+        self.journal = None
         self.holds = {}
         self.sent = {}
         self.next = {}
@@ -62,6 +63,42 @@ class Engine(Hardware):
     def enabled(self, key):
         return key in self.devices and key not in self.db["vacation"]
 
+    def checkpoint(self):
+        if self.journal is not None:
+            self.journal.async_delay_save(self.snapshot, 1)
+
+    def snapshot(self):
+        # Save the clock origin of each live overlay, never a stale copy of status rules.
+        offset = time.time() - time.monotonic()
+        return {
+            "revision": self.db["revision"],
+            "layers": [
+                (key, name, indices, a, p, seq, start + offset)
+                for key, layers in self.active.items()
+                for (name, indices), (a, p, seq, start) in layers.items()
+                if name not in ("meter", "Physical preview") and a["effect"] != "meter"
+            ],
+        }
+
+    def resume(self, saved):
+        if not saved or saved.get("revision") != self.db["revision"]:
+            return
+        for key, name, indices, a, p, seq, start in saved["layers"]:
+            age = time.time() - start
+            if (
+                age < 0
+                or (a["seconds"] and age >= a["seconds"])
+                or key in self.db["vacation"]
+            ):
+                continue
+            self.serial = max(self.serial, seq)
+            self.active.setdefault(key, {})[name, tuple(indices)] = (
+                a,
+                p,
+                seq,
+                time.monotonic() - age,
+            )
+
     def setup(self):
         @callback
         def changed(e):
@@ -81,6 +118,12 @@ class Engine(Hardware):
         self.refresh_at = time.monotonic() + 60
         old = self.devices
         self.devices, self.resources = scan(self.hass)
+        for k, d in self.devices.items():
+            previous = old.get(k, {})
+            if d.get("topic") != previous.get("topic") or d["online"] != previous.get(
+                "online"
+            ):
+                self.invalidate(k)
         for key in old.keys() - self.devices.keys():
             self.cancel_device(key)
             self.sent.pop(key, None)
@@ -147,6 +190,7 @@ class Engine(Hardware):
         self.subs[k] = (t, stops)
 
     def invalidate(self, k):
+        self.next.pop(k, None)
         for i, (value, _) in self.sent.get(k, {}).items():
             self.sent[k][i] = (value, 0)
 
@@ -214,7 +258,8 @@ class Engine(Hardware):
         for key, b in list(self.holds):
             if key == k:
                 self.stop_hold(k, b)
-        self.active.pop(k, None)
+        if self.active.pop(k, None):
+            self.checkpoint()
 
     def rules(self, k, kind):
         return (
@@ -353,6 +398,8 @@ class Engine(Hardware):
                 "meter",
             )
         for s in states:
+            if not self.enabled(k):
+                return
             attrs = s.attributes
             modes = set(attrs.get("supported_color_modes") or []) - {"onoff", "unknown"}
             args = {"entity_id": s.entity_id}
@@ -372,7 +419,11 @@ class Engine(Hardware):
                     args["rgb_color"] = list(bytes.fromhex(a["color"][1:]))
                 if a.get("effect") and a["effect"] in (attrs.get("effect_list") or []):
                     args["effect"] = a["effect"]
-            if a.get("transition") and attrs.get("supported_features", 0) & 32:
+            if (
+                a.get("transition")
+                and (kind in ("off", "apply") or a.get("fixed"))
+                and attrs.get("supported_features", 0) & 32
+            ):
                 args["transition"] = a["transition"]
             await self.hass.services.async_call(
                 "light", "turn_off" if off else "turn_on", args, blocking=True
@@ -442,11 +493,17 @@ class Engine(Hardware):
                 r.get("broadcast") and self.config(target).get("global")
             ):
                 if self.enabled(target):
-                    self.play(target, a, self.group(k, r), r["priority"], r["name"])
+                    try:
+                        self.play(target, a, self.group(k, r), r["priority"], r["name"])
+                    except ValueError as ex:
+                        self.note(f"{r['name']} · {ex}")
 
     def play(self, k, a, indices, priority, name):
         check(self.enabled(k), "Unavailable or suspended")
         check(self.devices[k].get("topic", True), "No verified device topic")
+        if a["effect"] == "echo" and not a.get("targets") and a.get("mode") != "scene":
+            a = a | self.config(k).get("echo", {})
+            check(a.get("targets"), "Choose Color Echo lights in LED Manager")
         self.serial += 1
         self.active.setdefault(k, {})[name, tuple(indices)] = (
             a,
@@ -455,12 +512,16 @@ class Engine(Hardware):
             time.monotonic(),
         )
 
+        if a["effect"] != "meter":
+            self.checkpoint()
+
     def stop(self, k, group=None, name=None):
         for token in list(self.active.get(k, {})):
             if (not name or token[0] == name) and (
                 not group or token[1] == tuple(self.config(k)["groups"][group])
             ):
                 self.active[k].pop(token)
+        self.checkpoint()
 
     def render(self, a, t, indices):
         refs = a.get("targets", [])
@@ -502,6 +563,12 @@ class Engine(Hardware):
                     if r.get("animation")
                     else r["response"]
                 )
+                if (
+                    a["effect"] == "echo"
+                    and not a.get("targets")
+                    and a.get("mode") != "scene"
+                ):
+                    a = a | self.config(k).get("echo", {})
                 layers.append(
                     (
                         r["priority"],
@@ -571,6 +638,8 @@ class Engine(Hardware):
 
     async def close(self):
         self.closed = True
+        if self.journal is not None:
+            await self.journal.async_save(self.snapshot())
         for j in list(self.jobs):
             j.cancel()
         await asyncio.gather(*self.jobs, return_exceptions=True)

@@ -274,7 +274,12 @@ class Core(unittest.IsolatedAsyncioTestCase):
         self.d = d = identify(device()) | dict(topic="home/demo", online=True, hw={})
         e.devices = {"d": d}
         self.s = e.cfg["switches"]["d"] = dict(
-            model=d["model"], rules=[], buttons=[], groups={}, reserved=[]
+            model=d["model"],
+            rules=[],
+            buttons=[],
+            groups={},
+            reserved=[],
+            **{"global": False},
         )
         e.resources = {
             "e:a": dict(
@@ -543,3 +548,74 @@ class Core(unittest.IsolatedAsyncioTestCase):
 
         for a in BUILTINS.values():
             effect(a)
+
+    async def test_overlay_restart(self):
+        self.e.play("d", BUILTINS["Heartbeat"], LEDS, 45, "heartbeat")
+        snap = json.loads(json.dumps(self.e.snapshot()))
+        self.e.active.clear()
+        self.e.resume(snap)
+        self.assertTrue(self.e.active["d"])
+        self.e.active.clear()
+        snap["layers"][0][-1] -= 100
+        self.e.resume(snap)
+        self.assertFalse(self.e.active)
+
+    async def test_sequence_and_default_echo(self):
+        self.s["echo"] = {"targets": ["e:a"]}
+        self.e.play("d", BUILTINS["Color Echo"], LEDS, 45, "echo")
+        self.assertEqual(self.e.desired("d", time.monotonic(), 12)[0][1], "#ff0000")
+        sequence = dict(
+            effect="sequence",
+            level=80,
+            color="#ffffff",
+            seconds=5,
+            frames=[{"color": "#00ff00", "leds": [1], "level": 50}],
+        )
+        self.assertEqual(frame(sequence, 0, LEDS, []), {1: ("solid", "#00ff00", 40)})
+        self.e.complete("d", "LED_1")
+        self.e.complete("d", "ALL_LEDS")
+        self.e.stop("d")
+        self.assertEqual(self.e.desired("d", time.monotonic(), 11), {})
+
+    async def test_partial_readback(self):
+        result = await operation(
+            self.e,
+            dict(
+                op="hardware",
+                revision=0,
+                confirmed=True,
+                keys=["d"],
+                changes={"unknown": 0},
+            ),
+        )
+        self.assertTrue(result["d"])
+        self.assertEqual(len(self.e.db["backups"]), 1)
+
+    async def test_profile_import(self):
+        profile = deepcopy(self.s)
+        profile["buttons"] = [
+            dict(
+                name="On",
+                button="down",
+                gesture="single",
+                enabled=True,
+                actions=[dict(kind="on", targets=["e:a"])],
+            )
+        ]
+        new = deepcopy(self.e.cfg)
+        new["profiles"]["Example"] = profile
+        new["switches"]["d"] = deepcopy(profile)
+        await operation(self.e, dict(op="save", revision=0, config=new))
+        self.assertEqual(self.e.cfg["profiles"]["Example"], self.e.cfg["switches"]["d"])
+        new["switches"]["d"]["model"] = "VZW31-SN"
+        with self.assertRaises(ValueError):
+            await operation(self.e, dict(op="save", revision=1, config=new))
+
+    async def test_rate_and_clear(self):
+        now = time.monotonic()
+        self.e.play("d", BUILTINS["Red Alert"], LEDS, 80, "Red Alert")
+        self.assertTrue(await self.e.tick("d", now, 12))
+        self.e.stop("d")
+        self.assertFalse(await self.e.tick("d", now + 0.1, 12))
+        self.assertTrue(await self.e.tick("d", now + 1, 12))
+        self.assertIn("clear_effect", self.calls[-1]["payload"])

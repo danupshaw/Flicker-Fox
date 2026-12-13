@@ -82,7 +82,11 @@ def scan(hass):
         key = ref(entry)
         name = st.name if st else entry.name or entry.original_name or entry.entity_id
         resources[key] = dict(
-            name=name, domain=entry.domain, entity=entry.entity_id, included=memberships
+            name=name,
+            domain=entry.domain,
+            entity=entry.entity_id,
+            included=memberships,
+            registry=entry.id,
         )
         d = by_id.get(entry.device_id)
         if not d or entry.platform != d["proto"]:
@@ -118,7 +122,13 @@ def scan(hass):
 
 class Hardware:
     def value(self, ref):
-        eid = self.resources.get(ref, {}).get("entity")
+        resource = self.resources.get(ref, {})
+        eid = resource.get("entity")
+        if resource.get("registry"):
+            entry = er.async_get(self.hass).async_get(resource["registry"])
+            if not entry or entry.disabled_by:
+                return None
+            eid = entry.entity_id
         return self.hass.states.get(eid) if eid else None
 
     def describe(self, d):

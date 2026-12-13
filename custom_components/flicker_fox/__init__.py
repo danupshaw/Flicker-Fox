@@ -160,6 +160,7 @@ async def operation(e, p):
             if e.config(k) != new["switches"].get(k, {}):
                 e.cancel_device(k)
         e.db = db
+        e.checkpoint()
         e.wire()
         return {"revision": db["revision"]}
     if op == "validate":
@@ -270,6 +271,8 @@ async def async_setup_entry(hass, entry):
         require_admin=True,
     )
     e = hass.data[DOMAIN] = Engine(hass, store, db)
+    e.journal = Store(hass, 1, DOMAIN + ".overlays")
+    e.resume(await e.journal.async_load())
     register(e)
     e.setup()
     return True
