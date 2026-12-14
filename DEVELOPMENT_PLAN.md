@@ -2,7 +2,32 @@
 
 Smart Switch Management and Notification Center for Home Assistant.
 
-**Status (2026-12-13)** · v0.3.0 corrective release. Earlier records remain below.
+**Status (2026-12-13)** · v0.4.0 corrective release. Earlier records remain below.
+
+## v0.4.0 evidence and remaining checks
+
+The v0.2.0 narrow scroll container missed margin input. Both v0.1.0 and v0.3.0 relied on host scrolling. The v0.3.0 release included the correction and scrolled in a local HA shell. Its standalone test missed embedding and stale registrations. A loaded tab can retain an older class because custom elements cannot be redefined. The specific field failure remains unconfirmed. The new element and asset URL are both versioned. One full-width inner viewport owns normal scrolling, without a wheel handler. Dialog lists retain their own overflow.
+
+In local HA Core 2025.12.5 with simulated switch data, Chromium loaded the 0.4.0 module and artwork over HTTP. Wheel input at two horizontal positions on all 11 expanded views moved the heading 99–130 pixels. Standalone tests include small wheel deltas, touch emulation, selectors, help dismissal and layouts at 375, 768 and 1366 pixels. Review on a physical trackpad and iPhone remains open.
+
+Guest Mode previously shared selection with Profiles and exposed one date editor. Separate individual and shared forms now use the existing backend recovery records. Tests cover independent schedules, replacement, cancellation, restart, overdue reconciliation and offline recovery. Profile drafts, inherited LED values, named action headings, discrete firmware speeds and adjustable software timing retain the existing configuration structure. Format 4 snapshots nonempty older configurations. Existing transaction state remains server-local.
+
+The optional automation blueprint passes Home Assistant input substitution and automation schema validation. Tests exercise its service, repeated calls and the exclusive monitoring mode. Verify creation, duplication and toggling in the live automation editor. No physical settings or external automations are changed by migration.
+
+### Meter dispatch budget
+
+The old implementation sent all seven pixels even for a uniform state. A uniform native command plus exceptions now represents an exclusive meter. The next dispatch recomputes differences from reported levels. A competing alert or reservation disables the shortcut. No interpolated light state is used.
+
+| Starting level | Initial writes, old → new | New first-to-last span | Large change writes, old → new |
+|---|---|---|---|
+| 0% | 7 → 1 | 0 s | 7 → 2 |
+| 5% | 7 → 2 | 0.4 s | 7 → 3 |
+| 25% | 7 → 3 | 0.8 s | 5 → 5 |
+| 50% | 7 → 5 | 1.6 s | 1 → 1 |
+| 75% | 7 → 3 | 0.8 s | 5 → 5 |
+| 100% | 7 → 1 | 0 s | 7 → 2 |
+
+Simulated MQTT dispatch with a 200 ms polling clock and 320 ms minimum spacing. The old initial span was 2.4 seconds throughout. One percentage point up (down at 100%) used one write in both versions. The next destination was 100 minus the starting percentage. The regression test enforces these command budgets. A zero span means one dispatch. This excludes first poll delay, network latency, LED response and optical effects. The Z-Wave interval remains 600 ms. Verify physical mixed bar and segment behavior, report lag and restoration on each firmware. No new physical testing on any adapter.
 
 ## v0.3.0 audit and acceptance
 

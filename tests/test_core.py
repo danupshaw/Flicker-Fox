@@ -489,7 +489,7 @@ class Core(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await async_setup_entry(self.h, None))
             runtime = self.h.data["flicker_fox"]
             paths = self.h.http.async_register_static_paths.call_args.args[0]
-            self.assertTrue(any(p.url_path.endswith("0.3.0/icon.png") for p in paths))
+            self.assertTrue(any(p.url_path.endswith("0.4.0/icon.png") for p in paths))
             self.assertTrue(self.h.data[DATA_PANELS]["flicker-fox"].require_admin)
             self.assertIn("flicker_fox/manage", self.h.data["websocket_api"])
             if not i:
@@ -621,6 +621,9 @@ class Core(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.e.tick("d", now + 0.1, 12))
         self.assertTrue(await self.e.tick("d", now + 1, 12))
         self.assertIn("clear_effect", self.calls[-1]["payload"])
+
+    async def test_v3_migration_real_store(self):
+        await self.test_v1_migration_real_store(3)
 
     async def test_v2_migration_real_store(self):
         await self.test_v1_migration_real_store(2)
@@ -869,11 +872,11 @@ class Core(unittest.IsolatedAsyncioTestCase):
         now = time.monotonic()
         for i in range(41):
             await self.e.tick("d", now + i * 0.1, 12)
-        self.assertEqual(len(self.calls), 7)
+        self.assertEqual(len(self.calls), 5)
         self.h.states.async_set("light.a", "on", dict(lamp(134).attributes))
         for i in range(41, 80):
             await self.e.tick("d", now + i * 0.1, 12)
-        self.assertEqual(len(self.calls), 8)
+        self.assertEqual(len(self.calls), 6)
         self.assertEqual(
             json.loads(self.calls[-1]["payload"])["individual_led_effect"]["led"], "4"
         )
@@ -916,6 +919,81 @@ class Core(unittest.IsolatedAsyncioTestCase):
                 )
             )
 
+    async def test_native_meter_blueprint(self):
+        from homeassistant.util.yaml import load_yaml
+        from homeassistant.components.blueprint.models import Blueprint, BlueprintInputs
+        from homeassistant.components.blueprint.schemas import BLUEPRINT_SCHEMA
+        from homeassistant.components.automation.config import PLATFORM_SCHEMA
+
+        bp = Blueprint(
+            load_yaml("custom_components/flicker_fox/blueprints/brightness_meter.yaml"),
+            expected_domain="automation",
+            schema=BLUEPRINT_SCHEMA,
+        )
+        inputs = BlueprintInputs(
+            bp,
+            {
+                "use_blueprint": {
+                    "path": "local/brightness_meter.yaml",
+                    "input": {"receiver": self.d["id"], "lamps": ["light.a"]},
+                }
+            },
+        )
+        inputs.validate()
+        cfg = inputs.async_substitute()
+        PLATFORM_SCHEMA(cfg)
+        register(self.e)
+
+        async def fire():
+            await self.h.services.async_call(
+                "flicker_fox",
+                "show_brightness_meter",
+                cfg["actions"][0]["data"],
+                blocking=True,
+            )
+
+        self.s["meter"] = dict(mode="any")
+        await fire()
+        self.assertFalse(self.e.meters)
+        self.s["meter"]["mode"] = "automation"
+        await fire()
+        m = self.e.meters["d"]
+        await fire()
+        self.assertIs(self.e.meters["d"], m)
+        self.assertEqual(m["targets"], ["e:a"])
+        self.assertEqual(m["color"], "#ffffff")
+
+    async def test_meter_initial_packet_budget(self):
+        for pct, count in [(0, 1), (5, 2), (25, 3), (50, 5), (75, 3), (100, 1)]:
+            self.calls.clear()
+            self.e.sent.clear()
+            self.e.next.clear()
+            self.h.states.async_set(
+                "light.a", "on", dict(lamp(round(pct * 2.55)).attributes)
+            )
+            self.e.begin_meter("d", dict(targets=["e:a"], indicator=100), True)
+            now = time.monotonic()
+            for i in range(20):
+                await self.e.tick("d", now + i * 0.2, 12)
+            self.assertEqual(len(self.calls), count, pct)
+            self.assertEqual(
+                json.loads(self.calls[0]["payload"])["led_effect"]["level"],
+                100 if pct > 50 else 0,
+            )
+
+            for start, stop, value, budget in [
+                (20, 36, pct + 1 if pct < 100 else 99, 1),
+                (36, 56, 100 - pct, {0: 2, 5: 3, 25: 5, 50: 1, 75: 5, 100: 2}[pct]),
+            ]:
+                self.h.states.async_set(
+                    "light.a", "on", dict(lamp(round(value * 2.55)).attributes)
+                )
+                previous = len(self.calls)
+                for i in range(start, stop):
+                    await self.e.tick("d", now + i * 0.2, 12)
+                self.assertEqual(len(self.calls) - previous, budget, pct)
+                self.assertEqual(self.e.metrics["d"]["outstanding"], 0)
+
     async def test_external_meter_signal_and_off(self):
         self.s["meter"] = dict(
             mode="any", targets=["e:a"], indicator=100, color="#ff0000"
@@ -925,13 +1003,14 @@ class Core(unittest.IsolatedAsyncioTestCase):
         ev = NS(data=dict(old_state=before, new_state=self.h.states.get("light.a")))
         self.e.changed(ev)
         now = time.monotonic()
-        for i in range(40):
+        for i in range(28):
             await self.e.tick("d", now + i / 10, 12)
-        sent = [json.loads(c["payload"])["individual_led_effect"] for c in self.calls]
-        self.assertEqual(len(sent), 7)
-        self.assertEqual(sent[0]["level"], 8)
-        self.assertEqual(sent[0]["color"], 0)
-        self.assertTrue(all(v["effect"] == "off" and v["level"] == 0 for v in sent[1:]))
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(
+            json.loads(self.calls[0]["payload"])["led_effect"]["effect"], "off"
+        )
+        first = json.loads(self.calls[1]["payload"])["individual_led_effect"]
+        self.assertEqual((first["led"], first["level"], first["color"]), ("1", 8, 0))
         self.assertEqual(self.e.desired("d", now + 8, 12), {})
         for mode in ("button", "off"):
             self.s["meter"]["mode"] = mode

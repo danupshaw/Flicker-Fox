@@ -30,6 +30,7 @@ class Engine(Hardware):
         self.holds = {}
         self.meters = {}
         self.last_led = {}
+        self.metrics = {}
         self.traffic = {}
         self.fills = {}
         self.guest_job = None
@@ -325,6 +326,7 @@ class Engine(Hardware):
                 if now < m["until"] or m["busy"]:
                     if new.entity_id in m["members"]:
                         m["until"] = now + m["linger"]
+                        m["reported"] = now
             if new.state in ("on", "off"):
                 for key in self.devices:
                     config = self.config(key).get("meter", {})
@@ -342,7 +344,7 @@ class Engine(Hardware):
                         continue
                     if intensity(targets, config.get("aggregate", "mean")) is None:
                         continue
-                    self.begin_meter(key, config)
+                    self.report_meter(key, config)
         if not new or (old and new.state == old.state):
             return
         for k, d in self.devices.items():
@@ -437,13 +439,40 @@ class Engine(Hardware):
             add(s, set())
         return list(bulbs.values())
 
-    def begin_meter(self, k, a, held=False):
+    def report_meter(self, k, a, native=False):
+        current = self.meters.get(k)
+        if current and current["busy"]:
+            return
+        # Keep a single owner per switch. Repeated observations update the same sample.
+        now = time.monotonic()
+        if current and current["targets"] == a["targets"] and now < current["until"]:
+            current["until"] = now + current["linger"]
+            current["reported"] = now
+            if native:
+                current.update(
+                    level=a["indicator"],
+                    color=a["color"],
+                    priority=a["priority"],
+                    aggregate=a["aggregate"],
+                    linger=a["timeout"],
+                    until=now + a["timeout"],
+                )
+            return
+        self.begin_meter(k, a, native=native)
+
+    def begin_meter(self, k, a, held=False, native=False):
+        start = time.monotonic()
         settings = self.config(k).get("meter", {})
-        a = a | {
-            name: settings[name]
-            for name in ("aggregate", "indicator", "timeout")
-            if name in settings
-        }
+        a = (
+            a
+            if native
+            else a
+            | {
+                name: settings[name]
+                for name in ("aggregate", "indicator", "timeout")
+                if name in settings
+            }
+        )
         if settings.get("mode") == "off" or not a.get("feedback", True):
             self.meters.pop(k, None)
             return None
@@ -455,13 +484,25 @@ class Engine(Hardware):
             targets=a["targets"],
             aggregate=agg,
             level=a.get("indicator", 80),
-            color=settings.get("color", "#ffffff"),
+            color=(a if native else settings).get("color", "#ffffff"),
+            priority=a.get("priority", self.cfg["settings"].get("feedback", 70)),
+            started=start,
+            reported=start,
+            pending={},
+            base=None,
             last=pct,
             linger=linger,
             until=time.monotonic() + linger,
             drain=time.monotonic() + linger + 8,
             busy=held,
             members={s.entity_id for s in states},
+        )
+        self.metrics[k] = dict(
+            read_ms=round((time.monotonic() - start) * 1000, 2),
+            commands=0,
+            suppressed=0,
+            superseded=0,
+            outstanding=0,
         )
         return m
 
@@ -748,7 +789,7 @@ class Engine(Hardware):
                     segmented = True
                     layers.append(
                         (
-                            self.cfg["settings"].get("feedback", 70),
+                            m["priority"],
                             self.serial + 1,
                             False,
                             meter(pct, m["level"], m["color"]),
@@ -851,6 +892,15 @@ class Engine(Hardware):
             segmented,
         )
 
+        if m and k in self.meters:
+            # Never cover a competing owner or a reserved segment with our base.
+            m["exclusive"] = (
+                len(result) == 7
+                and not self.config(k).get("reserved")
+                and layers
+                and max(layers, key=lambda x: x[:2])[1] == self.serial + 1
+                and m["last"] is not None
+            )
         if m and segmented and result:
             # The first packet shows the measured boundary. Avoid a white bottom-up chase.
             edge = max((i for i, v in result.items() if v[2] > 0), default=1)
@@ -864,8 +914,29 @@ class Engine(Hardware):
             return False
         sent = self.sent.setdefault(k, {})
         want = self.desired(k, now, hour)
-        # Keep a pixel display segmented at 0% and 100%. Native firmware can expire
-        # timed notifications without a second clear packet.
+        m = self.meters.get(k)
+        if m and m.get("exclusive"):
+            # Keep the background stable during small changes. A large jump can
+            # justify replacing it even after clearing obsolete exceptions.
+            high = max(v[2] for v in want.values())
+            preferred = (
+                high if high and sum(v[2] == high for v in want.values()) > 3 else 0
+            )
+
+            def plan(level):
+                base = ("solid", m["color"], level, 20)
+                return {0: base, **{i: v for i, v in want.items() if v != base}}
+
+            if m["base"] is None:
+                m["base"] = preferred
+            elif m["base"] != preferred:
+                old = list(pending(sent, plan(m["base"]), now))
+                new = list(pending(sent, plan(preferred), now))
+                if len(new) + 1 < len(old):
+                    m["base"] = preferred
+            want = plan(m["base"])
+        elif m:
+            m["base"] = None
         for index, (_, expiry) in list(sent.items()):
             if 0 < expiry <= now:
                 sent.pop(index)
@@ -874,6 +945,15 @@ class Engine(Hardware):
             if i in sent and (sent[i][1] == float("inf")) != (target[3] == 0):
                 sent[i] = (sent[i][0], 0)
         changes = list(pending(sent, want, now))
+        if m:
+            stats = self.metrics[k]
+            outstanding = dict(changes)
+            stats["superseded"] += sum(
+                outstanding.get(i) != v for i, v in m["pending"].items()
+            )
+            m["pending"] = outstanding
+            stats["outstanding"] = len(outstanding)
+            stats["suppressed"] += len(want) - sum(i in want for i in outstanding)
         if not changes:
             return False
         # Clear previous owners first, then rotate dirty pixels to prevent starvation.
@@ -894,6 +974,8 @@ class Engine(Hardware):
             ]
             if stale:
                 i, v = max(stale)
+        if m and m.get("exclusive") and 0 in m["pending"]:
+            i, v = 0, want[0]
         self.written[k, i] = now
         self.next[k] = now + 3
         await self.hass.services.async_call(*command(d, i, *v), blocking=True)
@@ -916,7 +998,20 @@ class Engine(Hardware):
             sent[i] = (v[:3], now + lifetime)
         if was_static != (sent.get(i, (None, 0))[1] == float("inf")):
             self.checkpoint()
-        if m and i and v != CLEAR and v[3] == 20:
+        if m and self.meters.get(k) is m:
+            stats["commands"] += 1
+            stats["outstanding"] -= 1
+            m["pending"].pop(i, None)
+            if "dispatch" in m:
+                stats["gap_ms"] = round(1000 * (now - m["dispatch"]))
+            m["dispatch"] = now
+            stats["report_to_dispatch_ms"] = max(0, round(1000 * (now - m["reported"])))
+            if not stats["outstanding"]:
+                stats.setdefault(
+                    "initial_ms", max(0, round(1000 * (now - m["started"])))
+                )
+                stats["convergence_ms"] = stats["report_to_dispatch_ms"]
+        if m and v != CLEAR and v[3] == 20:
             # A short requested linger must not expire before the first full
             # sample reaches the bar. Never prolong an unrelated notification.
             m["until"] = max(m["until"], min(now + m["linger"], m["drain"]))

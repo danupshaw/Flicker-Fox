@@ -27,8 +27,8 @@ from .schema import (
 )
 
 DOMAIN = "flicker_fox"
-URL = "/flicker_fox_static/0.3.0/panel.js"
-SERVICES = ("play_animation", "stop_animation")
+URL = "/flicker_fox_static/0.4.0/panel.js"
+SERVICES = ("play_animation", "stop_animation", "show_brightness_meter")
 
 
 def register(e):
@@ -40,7 +40,46 @@ def register(e):
         groups = sorted(
             {n for s in e.cfg["switches"].values() for n in s.get("groups", {})}
         )
-        for svc in SERVICES:
+        service.async_set_service_schema(
+            e.hass,
+            DOMAIN,
+            SERVICES[2],
+            dict(
+                name="Show brightness meter",
+                description="Choose Home Assistant automation in LED Manager first. Reads live levels without adjusting lights.",
+                fields={
+                    "device_id": dict(
+                        name="Inovelli switch",
+                        required=True,
+                        selector={"device": {"filter": [{"manufacturer": "Inovelli"}]}},
+                    ),
+                    "lights": dict(
+                        name="Lights or light groups",
+                        required=True,
+                        selector={"entity": {"domain": "light", "multiple": True}},
+                    ),
+                    "aggregate": dict(
+                        name="Group brightness",
+                        default="mean",
+                        selector=select(["first", "mean", "min", "max"]),
+                    ),
+                    "color": dict(name="Color", selector={"color_rgb": {}}),
+                    **{
+                        n: dict(
+                            name=t,
+                            default=v,
+                            selector={"number": {"min": lo, "max": hi, "step": 1}},
+                        )
+                        for n, t, lo, hi, v in [
+                            ("indicator", "Maximum intensity", 0, 100, 80),
+                            ("timeout", "Linger in seconds", 1, 60, 3),
+                            ("priority", "Priority", 0, 100, 70),
+                        ]
+                    },
+                },
+            ),
+        )
+        for svc in SERVICES[:2]:
             play = svc == SERVICES[0]
             fields = {
                 "switches": dict(
@@ -135,7 +174,59 @@ def register(e):
         except (ValueError, KeyError, TypeError) as exc:
             raise HomeAssistantError(str(exc)) from exc
 
-    for svc in SERVICES:
+    async def show_meter(call):
+        data = dict(call.data)
+        key = next(
+            (k for k, d in e.devices.items() if d["id"] == data["device_id"]), None
+        )
+        if key is None:
+            raise HomeAssistantError("Choose a discovered Inovelli switch")
+        if not e.enabled(key) or not e.devices[key]["online"]:
+            return
+        mode = e.config(key).get("meter", {}).get("mode")
+        if mode != "automation":
+            return
+        refs = {
+            v.get("entity"): k for k, v in e.resources.items() if v["domain"] == "light"
+        }
+        if any(x not in refs for x in data["lights"]):
+            raise HomeAssistantError(
+                "Review missing light references in the automation"
+            )
+        data["targets"] = [refs[x] for x in data["lights"]]
+        data["color"] = "#%02x%02x%02x" % tuple(data["color"])
+        if e.bulbs(data["targets"]):
+            e.report_meter(key, data, True)
+
+    service.async_register_admin_service(
+        e.hass,
+        DOMAIN,
+        SERVICES[2],
+        show_meter,
+        vol.Schema(
+            {
+                vol.Required("device_id"): str,
+                vol.Required("lights"): vol.All([str], vol.Length(min=1)),
+                vol.Optional("aggregate", default="mean"): vol.In(
+                    ["first", "mean", "min", "max"]
+                ),
+                vol.Optional("color", default=[255, 255, 255]): vol.All(
+                    [vol.All(int, vol.Range(min=0, max=255))], vol.Length(min=3, max=3)
+                ),
+                **{
+                    vol.Optional(n, default=default): vol.All(
+                        vol.Coerce(int), vol.Range(min=lo, max=hi)
+                    )
+                    for n, lo, hi, default in [
+                        ("indicator", 0, 100, 80),
+                        ("timeout", 1, 60, 3),
+                        ("priority", 0, 100, 70),
+                    ]
+                },
+            }
+        ),
+    )
+    for svc in SERVICES[:2]:
         schema = {vol.Required("switches"): [str], vol.Optional("group"): str}
         if svc == "play_animation":
             schema.update(
@@ -195,6 +286,7 @@ async def operation(e, p):
             schedule=e.db.get("schedule", {}),
             traffic=e.traffic,
             last_led=e.last_led,
+            metrics=e.metrics,
             zone=e.hass.config.time_zone,
             completed=e.db.get("completed", {}),
             resources=e.resources,
@@ -378,10 +470,10 @@ async def async_setup_entry(hass, entry):
     if db is None:
         db = dict(config=EMPTY, revision=0, backups=[], vacation={})
     validate(db["config"])
-    if db.get("format", 1) < 3:
+    if db.get("format", 1) < 4:
         if db["revision"] or db["config"] != EMPTY:
-            archive(db, db["config"], "Before 0.3.0 upgrade")
-        db["format"] = 3
+            archive(db, db["config"], "Before 0.4.0 upgrade")
+        db["format"] = 4
         await store.async_save(db)
     if not hass.data.get(DOMAIN + "_registered"):
         await hass.http.async_register_static_paths(
@@ -399,7 +491,7 @@ async def async_setup_entry(hass, entry):
     await panel_custom.async_register_panel(
         hass,
         "flicker-fox",
-        "flicker-fox-panel",
+        "flicker-fox-panel-v040",
         sidebar_title="Flicker Fox",
         sidebar_icon="mdi:light-switch",
         module_url=URL,

@@ -160,7 +160,7 @@ def switch(s, library):
     fields(s, "buttons rules groups reserved global model hardware echo meter")
     m = s.get("meter", {})
     fields(m, "mode targets indicator timeout aggregate color")
-    check(m.get("mode", "button") in ("any", "button", "off"))
+    check(m.get("mode", "button") in ("any", "button", "off", "automation"))
     ids(m.get("targets", []))
     check(
         m.get("mode") != "any" or m.get("targets"),

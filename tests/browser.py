@@ -14,7 +14,7 @@ with sync_playwright() as p:
     page.route(
         "http://fixture.test/",
         lambda route: route.fulfill(
-            body="<style>body{margin:0;height:100vh}</style><flicker-fox-panel></flicker-fox-panel>",
+            body="<style>body{margin:0;height:100vh}</style><flicker-fox-panel-v040></flicker-fox-panel-v040>",
             content_type="text/html",
         ),
     )
@@ -24,18 +24,34 @@ with sync_playwright() as p:
         == Path("artwork/icons/02-retro-gadget-detective.png").read_bytes()
     )
     page.route(
-        "**/flicker_fox_static/0.3.0/icon.png",
+        "**/flicker_fox_static/0.4.0/icon.png",
         lambda route: route.fulfill(path=str(icon)),
     )
     page.goto("http://fixture.test/")
-    page.add_script_tag(path="custom_components/flicker_fox/panel.js")
+    page.route(
+        "**/flicker_fox_static/0.4.0/panel.js",
+        lambda r: r.fulfill(path="custom_components/flicker_fox/panel.js"),
+    )
+    page.evaluate(
+        "customElements.define('flicker-fox-panel',class extends HTMLElement {})"
+    )
+    page.add_script_tag(
+        url="http://fixture.test/flicker_fox_static/0.4.0/panel.js", type="module"
+    )
     page.evaluate("""()=>{
- window.fox=document.querySelector('flicker-fox-panel')
+ window.fox=document.querySelector('flicker-fox-panel-v040')
  window.data={config:{switches:{},settings:{},profiles:{},animations:{},theme:{}},devices:{d:{name:'Reading room',model:'VZM30-SN',firmware:'1.03',proto:'mqtt',ready:true,online:true,hw:{smartbulbmode:{title:'Smart bulb mode',domain:'select',writable:true,ref:'e:s',value:'Disabled',options:['Disabled','Smart Bulb Mode']}}}},resources:{'e:a':{name:'Table lamps',entity:'light.table',domain:'light'}},bar:['solid','pulse'],pixel:['solid'],builtins:{'KITT Scanner':{effect:'scanner',color:'#ff0000',level:80,speed:1,seconds:10}},revision:0,backups:0,vacation:{},log:[]}
  fox.hass={connection:{},states:{},themes:{darkMode:false},callWS:async({payload:p})=>{if(p.op==='get')return data;if(p.op==='save'){data.config=structuredClone(p.config);data.revision++;return data}}}
  }""")
     page.wait_for_selector("h1")
     page.wait_for_function("fox.root.querySelector('.logo img').naturalWidth>0")
+    tip = page.locator("h1 .info")
+    tip.hover()
+    assert page.locator("h1 .tip").is_visible()
+    assert page.locator("h1 .tip").bounding_box()["y"] - tip.bounding_box()["y"] < 55
+    tip.focus()
+    page.keyboard.press("Escape")
+    assert not page.locator("h1 .tip").is_visible()
     page.get_by_text("Button Manager", exact=True).last.click()
     page.set_default_timeout(3500)
     page.get_by_text("Add action", exact=True).click()
@@ -93,6 +109,10 @@ with sync_playwright() as p:
     page.evaluate("data.resources['e:a'].name='Renamed lamps';fox.draw()")
     assert page.get_by_text("Target 1 — Renamed lamps", exact=False).count()
     page.get_by_label("Action name").fill("Lights on")
+    assert page.locator("summary").filter(has_text="Action 1 — Lights on").count()
+    page.get_by_label("Action name").fill("")
+    assert not page.locator("summary").filter(has_text="Action 1 — Lights on").count()
+    page.get_by_label("Action name").fill("Lights on")
     page.get_by_text("Add condition", exact=True).click()
     page.get_by_label("Search").fill("light.table")
     page.locator(".results button").first.click()
@@ -138,7 +158,7 @@ with sync_playwright() as p:
         page.get_by_text("Export all").click()
     down.value.save_as("/tmp/flicker.json")
     obj = json.loads(Path("/tmp/flicker.json").read_text())
-    assert obj["schema"] == 3 and obj["version"] == "0.3.0"
+    assert obj["schema"] == 4 and obj["version"] == "0.4.0"
     assert (
         obj["data"]["profiles"]["Working profile"]["buttons"][0]["actions"][0]["name"]
         == "Lights on"
@@ -156,18 +176,22 @@ with sync_playwright() as p:
     }""")
     for view in range(11):
         page.evaluate(
-            """v=>{fox.go(v);for(let d of fox.root.querySelectorAll("details"))d.open=true;fox.scrollTop=0}""",
+            """v=>{fox.go(v);for(let d of fox.root.querySelectorAll("details"))d.open=true;fox.scroller.scrollTop=0}""",
             view,
         )
-        assert page.evaluate("fox.scrollHeight>fox.clientHeight"), view
+        assert page.evaluate("fox.scroller.scrollHeight>fox.scroller.clientHeight"), (
+            view
+        )
+        top = page.locator("h1").bounding_box()["y"]
         page.mouse.move(20, 260)
         page.mouse.wheel(0, 190)
-        page.wait_for_function("fox.scrollTop>0")
-        page.evaluate("fox.scrollTop=0")
+        page.wait_for_function("fox.scroller.scrollTop>0")
+        assert page.locator("h1").bounding_box()["y"] < top, view
+        page.evaluate("fox.scroller.scrollTop=0")
         page.mouse.move(690, 285)
         for _ in range(4):
             page.mouse.wheel(0, 8.25)
-        page.wait_for_function("fox.scrollTop>0")
+        page.wait_for_function("fox.scroller.scrollTop>0")
     page.evaluate("fox.go(6)")
     assert page.get_by_text("Advanced Electrical Settings", exact=False).count()
     assert page.get_by_text("Upper double tap · P53 & P55", exact=False).count()
@@ -180,6 +204,10 @@ with sync_playwright() as p:
     )
     page.screenshot(path="/tmp/hardware.png")
     page.evaluate("fox.go(2)")
+    page.get_by_label("Respond to").select_option("automation")
+    assert "blueprint_import" in page.get_by_text(
+        "Import brightness automation"
+    ).get_attribute("href")
     page.get_by_label("Respond to").select_option("any")
     page.get_by_text("Add target", exact=True).first.click()
     page.locator(".results").hover()
@@ -191,7 +219,7 @@ with sync_playwright() as p:
     page.evaluate("fox.go(3)")
     page.get_by_label("Animation", exact=True).select_option("KITT Scanner")
     page.get_by_text("Edit animation", exact=True).first.click()
-    page.get_by_label("Firmware speed").select_option("2")
+    page.get_by_label("Firmware speed").press("End")
     assert page.evaluate("fox.cfg.animations['KITT Scanner'].speed") == 2
     page.get_by_label("Animation", exact=True).select_option("Red dusk")
     page.get_by_label("Animation name").fill("Evening")
@@ -223,10 +251,48 @@ with sync_playwright() as p:
             "Input.dispatchTouchEvent",
             {"type": kind, "touchPoints": [{"x": 225, "y": y}] if y else []},
         )
-    page.wait_for_function("fox.scrollTop>0")
+    page.wait_for_function("fox.scroller.scrollTop>0")
     page.wait_for_timeout(300)
-    page.evaluate("fox.scrollTop=0")
+    page.evaluate("fox.scroller.scrollTop=0")
     page.screenshot(path="/tmp/meter.png")
+    page.evaluate("""()=>{
+        const d=fox.data.devices.d
+        d.hw.localprotection={...d.hw.smartbulbmode,value:'Disabled'}
+        fox.data.devices.b=structuredClone(d)
+        fox.data.devices.b.name='Office'
+        fox.go(7)
+        window.ops=[]
+        fox.physical=async(op,keys,options)=>ops.push({op,keys,options})
+    }""")
+    page.get_by_text("Select all", exact=True).click()
+    page.get_by_label("Restore previous settings").select_option("scheduled")
+    page.get_by_label("Shared restoration time").fill("2035-07-01T09:00")
+    page.get_by_text("Enable or update selected", exact=True).click()
+    page.get_by_label("Restore at · Office").fill("2035-08-01T10:00")
+    page.get_by_text("Enable with schedule", exact=True).last.click()
+    assert page.evaluate("ops.map(o=>[o.keys,o.options.local])") == [
+        [["d", "b"], "2035-07-01T09:00"],
+        [["b"], "2035-08-01T10:00"],
+    ]
+    page.evaluate("fox.data.vacation={b:{},d:{}};fox.draw()")
+    page.get_by_text("Restore all active", exact=True).click()
+    assert page.evaluate("ops.at(-1).keys") == ["d", "b"]
+    for kind, value, label in [
+        ("color", 255, "color"),
+        ("intensity", 101, "brightness"),
+    ]:
+        review = page.evaluate(
+            """([kind,value])=>{
+            const d=fox.data.devices.d, name='defaultled2'+kind+'whenon'
+            d.hw[name]={title:name,domain:'number',value:42}
+            return fox.proposed(d,name,value,{})
+        }""",
+            [kind, value],
+        )
+        assert (
+            "Follow the whole bar’s " + label in review and "LED 2 " + label in review
+        )
+        assert "chip" in review if kind == "color" else "42%" in review
     print("Scrolling, touch, dialog, studio, meter, hardware and overrides passed")
     page.evaluate("data.devices={};fox.data.devices={};fox.go(0)")
     assert page.get_by_text("Waiting for a switch").count()

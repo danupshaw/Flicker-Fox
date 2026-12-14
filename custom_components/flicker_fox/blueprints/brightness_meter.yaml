@@ -1,0 +1,68 @@
+blueprint:
+  name: Flicker Fox • Follow light brightness
+  description: >
+    Choose Home Assistant automation under LED Manager → Brightness Meter Settings
+    on the receiving Inovelli switch. This automation reads actual light reports.
+    It never changes the lights. Use one automation per switch.
+  domain: automation
+  source_url: https://github.com/danupshaw/Flicker-Fox/blob/main/custom_components/flicker_fox/blueprints/brightness_meter.yaml
+  input:
+    receiver:
+      name: Inovelli switch
+      selector:
+        device:
+          filter:
+            - manufacturer: Inovelli
+    lamps:
+      name: Lights or light groups
+      selector:
+        entity:
+          domain: light
+          multiple: true
+    calculation:
+      name: Group brightness
+      default: mean
+      selector:
+        select:
+          options: [first, mean, min, max]
+    tint:
+      name: Meter color
+      default: [255, 255, 255]
+      selector:
+        color_rgb: {}
+    intensity:
+      name: Maximum intensity
+      default: 80
+      selector:
+        number: {min: 0, max: 100, step: 1, unit_of_measurement: "%"}
+    seconds:
+      name: Linger
+      default: 3
+      selector:
+        number: {min: 1, max: 60, step: 1, unit_of_measurement: s}
+    rank:
+      name: Priority
+      default: 70
+      selector:
+        number: {min: 0, max: 100, step: 1}
+mode: restart
+triggers:
+  - trigger: state
+    entity_id: !input lamps
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.to_state is not none and trigger.from_state is not none
+         and trigger.to_state.state in ['on','off']
+         and (trigger.to_state.state != trigger.from_state.state or
+              trigger.to_state.attributes.get('brightness') != trigger.from_state.attributes.get('brightness')) }}
+actions:
+  - action: flicker_fox.show_brightness_meter
+    data:
+      device_id: !input receiver
+      lights: !input lamps
+      aggregate: !input calculation
+      color: !input tint
+      indicator: !input intensity
+      timeout: !input seconds
+      priority: !input rank
