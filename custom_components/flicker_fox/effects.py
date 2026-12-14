@@ -96,7 +96,11 @@ def frame(a, t, indices, colors):
     step = int(t * a.get("speed", 1) * 2)
     if effect == "sequence":
         frames = a["frames"]
-        elapsed = t * a.get("speed", 1) % sum(x.get("time", 0.5) for x in frames)
+        cycle = sum(x.get("time", 0.5) for x in frames)
+        elapsed = t * a.get("speed", 1)
+        elapsed = (
+            elapsed % cycle if a.get("repeat", True) else min(elapsed, cycle - 1e-6)
+        )
         for f in frames:
             elapsed -= f.get("time", 0.5)
             if elapsed < 0:
@@ -140,6 +144,7 @@ def frame(a, t, indices, colors):
             if effect == "colors"
             else [c, "#00bfff", "#343aff", "#b100ff", "#1c42ff", "#00aacc", "#07ff55"]
         )
+        shades = [c, *a["shades"]] if a.get("shades") else shades
         shift = int(t * a.get("speed", 1) / (3 if effect == "colors" else 5))
         return {
             i: (
@@ -162,9 +167,9 @@ def frame(a, t, indices, colors):
     return {i: (effect, c, level) for i in indices}
 
 
-def meter(percent, level):
+def meter(percent, level, color="#ffffff"):
     return {
-        i: ("solid", "#ffffff", level * min(1, max(0, percent / 100 * 7 - (i - 1))))
+        i: ("solid", color, level * min(1, max(0, percent / 100 * 7 - (i - 1))))
         for i in range(1, 8)
     }
 

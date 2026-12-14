@@ -4,6 +4,8 @@ import asyncio
 import json
 import time
 from collections import deque
+from datetime import timedelta
+from homeassistant.helpers.event import async_track_time_interval
 
 from homeassistant.core import callback
 from homeassistant.util import dt as dt_util
@@ -27,10 +29,10 @@ class Engine(Hardware):
         self.journal = None
         self.holds = {}
         self.meters = {}
+        self.last_led = {}
         self.traffic = {}
         self.fills = {}
         self.guest_job = None
-        self.next_due = 0
         self.sent = {}
         self.next = {}
         self.subs = {}
@@ -124,7 +126,22 @@ class Engine(Hardware):
         for name in ("zha_event", "zwave_js_value_notification"):
             self.listeners.append(self.hass.bus.async_listen(name, self.native))
         self.listeners.append(self.hass.bus.async_listen("state_changed", self.changed))
+        self.listeners.append(
+            async_track_time_interval(
+                self.hass, self.check_guest, timedelta(seconds=10)
+            )
+        )
         self.spawn(self.loop())
+
+    @callback
+    def check_guest(self, _now=None):
+        if (
+            self.hass.is_running
+            and not self.closed
+            and self.db.get("schedule")
+            and (not self.guest_job or self.guest_job.done())
+        ):
+            self.guest_job = self.spawn(self.reconcile())
 
     async def refresh(self):
         self.dirty = False
@@ -308,6 +325,24 @@ class Engine(Hardware):
                 if now < m["until"] or m["busy"]:
                     if new.entity_id in m["members"]:
                         m["until"] = now + m["linger"]
+            if new.state in ("on", "off"):
+                for key in self.devices:
+                    config = self.config(key).get("meter", {})
+                    if config.get("mode") != "any" or not self.enabled(key):
+                        continue
+                    active = self.meters.get(key)
+                    if active and active["busy"]:
+                        continue
+                    refs = config["targets"]
+                    targets = self.bulbs(refs)
+                    if not any(
+                        s.entity_id == new.entity_id
+                        for s in targets + self.targets(refs)
+                    ):
+                        continue
+                    if intensity(targets, config.get("aggregate", "mean")) is None:
+                        continue
+                    self.begin_meter(key, config)
         if not new or (old and new.state == old.state):
             return
         for k, d in self.devices.items():
@@ -403,7 +438,13 @@ class Engine(Hardware):
         return list(bulbs.values())
 
     def begin_meter(self, k, a, held=False):
-        if not a.get("feedback", True):
+        settings = self.config(k).get("meter", {})
+        a = a | {
+            name: settings[name]
+            for name in ("aggregate", "indicator", "timeout")
+            if name in settings
+        }
+        if settings.get("mode") == "off" or not a.get("feedback", True):
             self.meters.pop(k, None)
             return None
         states = self.bulbs(a["targets"])
@@ -414,9 +455,11 @@ class Engine(Hardware):
             targets=a["targets"],
             aggregate=agg,
             level=a.get("indicator", 80),
+            color=settings.get("color", "#ffffff"),
             last=pct,
             linger=linger,
             until=time.monotonic() + linger,
+            drain=time.monotonic() + linger + 8,
             busy=held,
             members={s.entity_id for s in states},
         )
@@ -603,13 +646,22 @@ class Engine(Hardware):
         return (
             self.config(k)["groups"][r["group"]]
             if r.get("group")
-            else r.get("leds", LEDS)
+            else r.get(
+                "leds",
+                self.animation(r["animation"]).get("segments", LEDS)
+                if r.get("animation")
+                else LEDS,
+            )
         )
 
     def notify(self, k, r):
         if not self.allowed(r):
             return
-        a = self.animation(r["animation"]) if r.get("animation") else r["response"]
+        a = (
+            (self.animation(r["animation"]) | r.get("overrides", {}))
+            if r.get("animation")
+            else r["response"]
+        )
         for target in self.devices:
             if k == target or (
                 r.get("broadcast") and self.config(target).get("global")
@@ -667,6 +719,14 @@ class Engine(Hardware):
                 else "chase"
             )
             a = a | dict(effect=approx)
+        if len(indices) == 7 and a.get("variant"):
+            family = a["effect"].split("_")[-1]
+            prefix = a["variant"]
+            a = a | dict(
+                effect="chase"
+                if family == "chase" and prefix == "medium"
+                else prefix + "_" + family
+            )
         return frame(a, t, indices, colors)
 
     def desired(self, k, now, hour):
@@ -691,14 +751,14 @@ class Engine(Hardware):
                             self.cfg["settings"].get("feedback", 70),
                             self.serial + 1,
                             False,
-                            meter(pct, m["level"]),
+                            meter(pct, m["level"], m["color"]),
                             20,
                         )
                     )
         for i, r in enumerate(self.rules(k, "status")):
             if self.is_state(r["source"], "is", r["state"]) and self.allowed(r):
                 a = (
-                    self.animation(r["animation"])
+                    (self.animation(r["animation"]) | r.get("overrides", {}))
                     if r.get("animation")
                     else r["response"]
                 )
@@ -809,6 +869,10 @@ class Engine(Hardware):
         for index, (_, expiry) in list(sent.items()):
             if 0 < expiry <= now:
                 sent.pop(index)
+        # A newly owned timed effect must not inherit an indefinite expiry.
+        for i, target in want.items():
+            if i in sent and (sent[i][1] == float("inf")) != (target[3] == 0):
+                sent[i] = (sent[i][0], 0)
         changes = list(pending(sent, want, now))
         if not changes:
             return False
@@ -819,6 +883,17 @@ class Engine(Hardware):
             if clears
             else min(changes, key=lambda pair: self.written.get((k, pair[0]), 0))
         )
+        m = self.meters.get(k)
+        if m and not clears:
+            # Drain stale upper segments first when falling. Always reconcile
+            # from current state before dispatch, never replay a queued frame.
+            stale = [
+                (j, vv)
+                for j, vv in changes
+                if j and vv[2] == 0 and j in sent and sent[j][0] and sent[j][0][2] > 0
+            ]
+            if stale:
+                i, v = max(stale)
         self.written[k, i] = now
         self.next[k] = now + 3
         await self.hass.services.async_call(*command(d, i, *v), blocking=True)
@@ -841,6 +916,17 @@ class Engine(Hardware):
             sent[i] = (v[:3], now + lifetime)
         if was_static != (sent.get(i, (None, 0))[1] == float("inf")):
             self.checkpoint()
+        if m and i and v != CLEAR and v[3] == 20:
+            # A short requested linger must not expire before the first full
+            # sample reaches the bar. Never prolong an unrelated notification.
+            m["until"] = max(m["until"], min(now + m["linger"], m["drain"]))
+        self.last_led[k] = dict(
+            segment=i,
+            effect="off" if v[2] == 0 and v != CLEAR else v[0],
+            level=v[2],
+            seconds=v[3],
+            brightness=self.meters.get(k, {}).get("last"),
+        )
         self.traffic[k] = self.traffic.get(k, 0) + 1
         self.next[k] = now + (0.6 if d["proto"] == "zwave_js" else 0.32)
         return True
@@ -851,12 +937,7 @@ class Engine(Hardware):
                 now = time.monotonic()
                 if self.dirty or now >= self.refresh_at:
                     await self.refresh()
-                if now >= self.next_due and (
-                    not self.guest_job or self.guest_job.done()
-                ):
-                    self.next_due = now + 10
-                    if self.db.get("schedule") and self.hass.is_running:
-                        self.guest_job = self.spawn(self.reconcile())
+                    self.check_guest()
                 keys = list(self.devices)
                 for k in keys:
                     if await self.tick(k, now, dt_util.now().hour):

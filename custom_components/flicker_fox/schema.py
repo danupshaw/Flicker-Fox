@@ -75,7 +75,30 @@ def pixels(items):
 
 
 def effect(x):
-    fields(x, "effect level seconds speed color frames mode targets palette")
+    fields(
+        x,
+        "effect level seconds speed color frames mode targets palette title repeat shades segments variant",
+    )
+    if "variant" in x:
+        family = x["effect"].split("_")[-1]
+        variant = x["variant"]
+        check(
+            family in ("chase", "rising", "falling", "blink", "siren")
+            and variant in ("slow", "medium", "fast")
+            and not (family == "siren" and variant == "medium"),
+            "Choose a supported firmware speed",
+        )
+    if "title" in x:
+        label(x["title"])
+    if "segments" in x:
+        pixels(x["segments"])
+        check(x["segments"], "Select at least one default segment")
+    if "repeat" in x:
+        check(type(x["repeat"]) is bool)
+    if "shades" in x:
+        check(len(x["shades"]) == 6)
+        for color in x["shades"]:
+            hue(color)
     check(
         x["effect"]
         in BAR
@@ -134,7 +157,19 @@ def condition(r):
 
 
 def switch(s, library):
-    fields(s, "buttons rules groups reserved global model hardware echo")
+    fields(s, "buttons rules groups reserved global model hardware echo meter")
+    m = s.get("meter", {})
+    fields(m, "mode targets indicator timeout aggregate color")
+    check(m.get("mode", "button") in ("any", "button", "off"))
+    ids(m.get("targets", []))
+    check(
+        m.get("mode") != "any" or m.get("targets"),
+        "Select lights for the brightness meter",
+    )
+    bound(m.get("indicator", 80), 0, 100)
+    bound(m.get("timeout", 3), 1, 60)
+    check(m.get("aggregate", "mean") in ("first", "mean", "min", "max"))
+    hue(m.get("color", "#ffffff"))
     check(
         all(isinstance(s.get(key), list) for key in ("buttons", "rules", "reserved"))
         and isinstance(s.get("groups"), dict),
@@ -180,7 +215,7 @@ def switch(s, library):
             if k == "led":
                 effect(a["response"])
             if k == "play" and a.get("animation") in library:
-                fields(a.get("overrides", {}), "color seconds level speed")
+                fields(a.get("overrides", {}), "color seconds level speed variant")
                 effect(library[a["animation"]] | a.get("overrides", {}))
             check(type(a.get("nativeMove", False)) is bool)
             if "rate" in a:
@@ -230,7 +265,7 @@ def switch(s, library):
     for r in s.get("rules", []):
         fields(
             r,
-            "name enabled leds group trigger source state event button gesture conditions animation response priority broadcast",
+            "name enabled leds group trigger source state event button gesture conditions animation overrides response priority broadcast",
         )
         condition(r)
         pixels(r["leds"])
@@ -258,6 +293,8 @@ def switch(s, library):
         check(type(r.get("broadcast", False)) is bool)
         if r.get("animation"):
             check(r["animation"] in library, "Unknown animation")
+            fields(r.get("overrides", {}), "color level seconds speed variant")
+            effect(library[r["animation"]] | r.get("overrides", {}))
         if "response" in r:
             effect(r["response"])
         check(r.get("animation") or r.get("response"))
@@ -291,9 +328,26 @@ def validate(data):
                 else ["coastal", "sand", "forest", "indigo"]
             )
         )
+    labels = set()
+    for name, a in (BUILTINS | data["animations"]).items():
+        title = a.get("title", name)
+        label(title)
+        check(title not in labels, "Duplicate animation name · " + title)
+        labels.add(title)
     for name, a in data["animations"].items():
         label(name)
-        check(name not in BUILTINS, "Choose a new name")
+        if name in BUILTINS and BUILTINS[name]["effect"] not in (
+            "colors",
+            "sequence",
+            "echo",
+            "northern_lights",
+            "fill_up",
+            "fill_down",
+        ):
+            check(
+                a.get("effect") == BUILTINS[name]["effect"],
+                "Firmware effect type is fixed",
+            )
         try:
             effect(a)
         except (ValueError, TypeError, KeyError) as err:

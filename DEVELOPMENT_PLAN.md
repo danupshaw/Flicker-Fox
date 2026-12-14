@@ -2,7 +2,17 @@
 
 Smart Switch Management and Notification Center for Home Assistant.
 
-**Status (2026-12-13)** · v0.2.0 corrective release. The initial implementation record remains below.
+**Status (2026-12-13)** · v0.3.0 corrective release. Earlier records remain below.
+
+## v0.3.0 audit and acceptance
+
+- v0.2.0 moved scrolling into the width-limited main element. The same wheel delta moved the center 222 pixels and the desktop margin zero. The restored full-width scroll owner moved 222 pixels at the margin. Browser tests cover wheel, fine deltas, touch emulation, modal results and expanded views. Verify actual trackpads and iOS WebView.
+- Artwork landed after the previous tag. The primary icon is served locally, compared byte-for-byte with the approved original in tests and included under brand. The five originals remain in artwork/icons. Native sidebar registration still uses a glyph.
+- v0.2.0 limited editing to copies. Button overrides captured several defaults at once. Notification overrides were absent. Studio now saves settings under stable keys and separates firmware parameters, editable definitions and user presets. Recheck native action labels in a live HA editor.
+- The fractional meter calculation was present. An external report only renewed an active display. Inactive segments used zero-level solid, and short timers could expire before all writes completed. Verify explicit off, monitored-group activation, reported levels, native expiry and diffusion on hardware. No physical cause is presumed.
+- Individual LED testing, assignment deletion checks, cumulative fills, multicolor effects, reference validation, guarded imports, profile copying, command throttling and firmware timers are retained. New tests cover the browser picker, firmware speed variants, fixed definitions, identity and low-level packets. Native timing and segmented approximations remain distinct.
+- Guest Mode already stored per-device recovery data. Active schedules can now be replaced without taking a new hardware snapshot. HA time, DST validation, interval checks and readback protect overdue restoration. Interrupted transactions require review. Physical profiles and bulk relay behavior remain unverified.
+- Versioned imports and pre-upgrade snapshots preserve old configuration. Earlier device replacement and Matter deferrals remain unchanged. See the [field checklist](GUIDE.md#physical-acceptance-checklist).
 
 ## v0.2.0 implementation and acceptance
 

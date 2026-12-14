@@ -18,6 +18,15 @@ with sync_playwright() as p:
             content_type="text/html",
         ),
     )
+    icon = Path("custom_components/flicker_fox/brand/icon.png")
+    assert (
+        icon.read_bytes()
+        == Path("artwork/icons/02-retro-gadget-detective.png").read_bytes()
+    )
+    page.route(
+        "**/flicker_fox_static/0.3.0/icon.png",
+        lambda route: route.fulfill(path=str(icon)),
+    )
     page.goto("http://fixture.test/")
     page.add_script_tag(path="custom_components/flicker_fox/panel.js")
     page.evaluate("""()=>{
@@ -26,6 +35,7 @@ with sync_playwright() as p:
  fox.hass={connection:{},states:{},themes:{darkMode:false},callWS:async({payload:p})=>{if(p.op==='get')return data;if(p.op==='save'){data.config=structuredClone(p.config);data.revision++;return data}}}
  }""")
     page.wait_for_selector("h1")
+    page.wait_for_function("fox.root.querySelector('.logo img').naturalWidth>0")
     page.get_by_text("Button Manager", exact=True).last.click()
     page.set_default_timeout(3500)
     page.get_by_text("Add action", exact=True).click()
@@ -128,12 +138,96 @@ with sync_playwright() as p:
         page.get_by_text("Export all").click()
     down.value.save_as("/tmp/flicker.json")
     obj = json.loads(Path("/tmp/flicker.json").read_text())
-    assert obj["schema"] == 2 and obj["version"] == "0.2.0"
+    assert obj["schema"] == 3 and obj["version"] == "0.3.0"
     assert (
         obj["data"]["profiles"]["Working profile"]["buttons"][0]["actions"][0]["name"]
         == "Lights on"
     )
     Path("/tmp/ff-ui.json").write_text(json.dumps(obj["data"]))
+    # Real Chromium input at the margins, over forms and over the list dialog.
+    page.set_viewport_size({"width": 1440, "height": 480})
+    page.evaluate("""()=>{
+      for(const key of ['doubletapuptoparam55','doubletapdowntoparam56','brightnesslevelfordoubletapup','brightnesslevelfordoubletapdown','auxswitchuniquescenes','ramprate']){
+       data.devices.d.hw[key]={ref:"e:"+key,title:key,domain:"number",value:"1",writable:true,min:0,max:100}
+      }
+      data.devices.d.hw.temperature={ref:"e:t",title:"Temperature",domain:"sensor",value:"21",unit_of_measurement:"°C"}
+      data.resources["e:t"]={name:"Temperature",entity:"sensor.temp",domain:"sensor"}
+      for(let i=0;i<65;i++)data.resources["e:l"+i]={name:"Bulb "+i,entity:"light.l"+i,domain:"light"};
+    }""")
+    for view in range(11):
+        page.evaluate(
+            """v=>{fox.go(v);for(let d of fox.root.querySelectorAll("details"))d.open=true;fox.scrollTop=0}""",
+            view,
+        )
+        assert page.evaluate("fox.scrollHeight>fox.clientHeight"), view
+        page.mouse.move(20, 260)
+        page.mouse.wheel(0, 190)
+        page.wait_for_function("fox.scrollTop>0")
+        page.evaluate("fox.scrollTop=0")
+        page.mouse.move(690, 285)
+        for _ in range(4):
+            page.mouse.wheel(0, 8.25)
+        page.wait_for_function("fox.scrollTop>0")
+    page.evaluate("fox.go(6)")
+    assert page.get_by_text("Advanced Electrical Settings", exact=False).count()
+    assert page.get_by_text("Upper double tap · P53 & P55", exact=False).count()
+    page.evaluate(
+        """()=>{fox.root.querySelector("summary [data-reading=\'e:t\']").closest("details").open=false;fox.hass={...fox.h,states:{"sensor.temp":{state:"22",attributes:{unit_of_measurement:"°C"}}}}}"""
+    )
+    assert (
+        page.locator("summary [data-reading='e:t']").first.inner_text().strip()
+        == "22 °C"
+    )
+    page.screenshot(path="/tmp/hardware.png")
+    page.evaluate("fox.go(2)")
+    page.get_by_label("Respond to").select_option("any")
+    page.get_by_text("Add target", exact=True).first.click()
+    page.locator(".results").hover()
+    page.mouse.wheel(0, 200)
+    page.wait_for_function("fox.root.querySelector('.results').scrollTop>0")
+    page.get_by_label("Search").fill("light.table")
+    page.locator(".results button").first.click()
+    assert page.evaluate("fox.s.meter.targets[0]") == "e:a"
+    page.evaluate("fox.go(3)")
+    page.get_by_label("Animation", exact=True).select_option("KITT Scanner")
+    page.get_by_text("Edit animation", exact=True).first.click()
+    page.get_by_label("Firmware speed").select_option("2")
+    assert page.evaluate("fox.cfg.animations['KITT Scanner'].speed") == 2
+    page.get_by_label("Animation", exact=True).select_option("Red dusk")
+    page.get_by_label("Animation name").fill("Evening")
+    page.evaluate("fox.go(4)")
+    page.get_by_label("Response", exact=True).first.select_option("Red dusk")
+    page.locator("summary").filter(has_text="Playback overrides").first.evaluate(
+        "x=>x.parentElement.open=true"
+    )
+    page.get_by_label("Override Intensity", exact=False).first.check()
+    page.get_by_label("Intensity", exact=True).first.fill("52")
+    assert page.evaluate("fox.s.rules[0].overrides.level") == 52
+    assert page.evaluate("fox.cfg.animations['Red dusk'].level") == 70
+    page.get_by_label("Override Intensity", exact=False).first.uncheck()
+    assert page.evaluate("Object.keys(fox.s.rules[0].overrides).length") == 0
+    page.get_by_label("Override Speed", exact=False).first.check()
+    page.get_by_label("Speed", exact=True).first.fill("1.5")
+    Path("/tmp/ff-ui.json").write_text(json.dumps(page.evaluate("fox.cfg")))
+    page.set_viewport_size({"width": 390, "height": 780})
+    page.evaluate("fox.go(2)")
+    session = page.context.new_cdp_session(page)
+    session.send("Emulation.setTouchEmulationEnabled", {"enabled": True})
+    for kind, y in [
+        ("touchStart", 610),
+        ("touchMove", 500),
+        ("touchMove", 360),
+        ("touchEnd", 0),
+    ]:
+        session.send(
+            "Input.dispatchTouchEvent",
+            {"type": kind, "touchPoints": [{"x": 225, "y": y}] if y else []},
+        )
+    page.wait_for_function("fox.scrollTop>0")
+    page.wait_for_timeout(300)
+    page.evaluate("fox.scrollTop=0")
+    page.screenshot(path="/tmp/meter.png")
+    print("Scrolling, touch, dialog, studio, meter, hardware and overrides passed")
     page.evaluate("data.devices={};fox.data.devices={};fox.go(0)")
     assert page.get_by_text("Waiting for a switch").count()
     assert not errors, errors

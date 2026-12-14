@@ -221,7 +221,16 @@ class Hardware:
         active = self.db["vacation"]
         d = self.describe(self.devices[key])
         if enable:
-            check(key not in active, "Already suspended")
+            if key in active:
+                schedules = self.db.setdefault("schedule", {})
+                check(
+                    schedules.get(key, {}).get("state", "active") == "active",
+                    "Review incomplete physical changes before scheduling",
+                )
+                schedules[key] = {"due": due, "state": "active"}
+                await self.store.async_save(self.db)
+                return []
+            self.db.setdefault("completed", {}).pop(key, None)
             snapshot = {}
             for kind in ("localprotection", "smartbulbmode"):
                 matches = [
@@ -261,6 +270,9 @@ class Hardware:
         errors = [] if accept else await self.hardware(key, restore)
         if not errors:
             active.pop(key)
+            self.db.setdefault("completed", {})[key] = dict(
+                at=time.time(), state="kept" if accept else "restored"
+            )
             self.db.setdefault("schedule", {}).pop(key, None)
             await self.store.async_save(self.db)
         return errors
@@ -269,6 +281,9 @@ class Hardware:
         """Resume only an explicitly scheduled restoration with matching fresh state."""
         async with self.lock:
             for k, item in list(self.db.get("schedule", {}).items()):
+                if item.get("state") in ("applying", "restoring"):
+                    item["state"] = "review"
+                    await self.store.async_save(self.db)
                 if (
                     item.get("state") != "active"
                     or not item.get("due")

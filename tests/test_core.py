@@ -488,6 +488,8 @@ class Core(unittest.IsolatedAsyncioTestCase):
         for i in range(2):
             self.assertTrue(await async_setup_entry(self.h, None))
             runtime = self.h.data["flicker_fox"]
+            paths = self.h.http.async_register_static_paths.call_args.args[0]
+            self.assertTrue(any(p.url_path.endswith("0.3.0/icon.png") for p in paths))
             self.assertTrue(self.h.data[DATA_PANELS]["flicker-fox"].require_admin)
             self.assertIn("flicker_fox/manage", self.h.data["websocket_api"])
             if not i:
@@ -620,7 +622,10 @@ class Core(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.e.tick("d", now + 1, 12))
         self.assertIn("clear_effect", self.calls[-1]["payload"])
 
-    async def test_v1_migration_real_store(self):
+    async def test_v2_migration_real_store(self):
+        await self.test_v1_migration_real_store(2)
+
+    async def test_v1_migration_real_store(self, version=1):
         from homeassistant.helpers.storage import Store
         from custom_components.flicker_fox import async_setup_entry, async_unload_entry
 
@@ -650,6 +655,7 @@ class Core(unittest.IsolatedAsyncioTestCase):
             color="#aa0000", effect="medium_falling"
         )
         old = deepcopy(self.e.db) | dict(
+            format=version,
             revision=8,
             backups=[EMPTY],
             vacation={"d": {"smartbulbmode": ["Enabled", "Disabled"]}},
@@ -909,6 +915,158 @@ class Core(unittest.IsolatedAsyncioTestCase):
                     for x in packets[1:]
                 )
             )
+
+    async def test_external_meter_signal_and_off(self):
+        self.s["meter"] = dict(
+            mode="any", targets=["e:a"], indicator=100, color="#ff0000"
+        )
+        before = self.h.states.get("light.a")
+        self.h.states.async_set("light.a", "on", dict(lamp(3).attributes))
+        ev = NS(data=dict(old_state=before, new_state=self.h.states.get("light.a")))
+        self.e.changed(ev)
+        now = time.monotonic()
+        for i in range(40):
+            await self.e.tick("d", now + i / 10, 12)
+        sent = [json.loads(c["payload"])["individual_led_effect"] for c in self.calls]
+        self.assertEqual(len(sent), 7)
+        self.assertEqual(sent[0]["level"], 8)
+        self.assertEqual(sent[0]["color"], 0)
+        self.assertTrue(all(v["effect"] == "off" and v["level"] == 0 for v in sent[1:]))
+        self.assertEqual(self.e.desired("d", now + 8, 12), {})
+        for mode in ("button", "off"):
+            self.s["meter"]["mode"] = mode
+            self.e.changed(ev)
+            self.assertNotIn("d", self.e.meters)
+        self.assertIsNone(self.e.begin_meter("d", {"targets": ["e:a"]}))
+
+    async def test_meter_scope_and_hold_owner(self):
+        self.s["meter"] = dict(mode="any", targets=["e:a"])
+        self.e.resources["e:b"] = dict(entity="light.b", domain="light")
+        self.h.states.async_set("light.b", "on", dict(lamp(90).attributes))
+        self.e.changed(
+            NS(
+                data=dict(
+                    old_state=State("light.b", "off"),
+                    new_state=self.h.states.get("light.b"),
+                )
+            )
+        )
+        self.assertFalse(self.e.meters)
+        self.e.begin_meter("d", dict(targets=["e:b"]), True)
+        self.e.changed(
+            NS(
+                data=dict(
+                    old_state=State("light.a", "off"),
+                    new_state=self.h.states.get("light.a"),
+                )
+            )
+        )
+        self.assertEqual(self.e.meters["d"]["targets"], ["e:b"])
+
+    async def test_overrides_survive_copy_and_rename(self):
+        a = self.e.cfg["animations"]["dusk"] = BUILTINS["Power Up"] | dict(
+            title="Dusk", segments=[1, 3]
+        )
+        self.s["meter"] = dict(mode="any", targets=["e:a"])
+        assignment = dict(
+            animation="dusk",
+            overrides={"level": 25, "speed": 2},
+            leds=LEDS,
+            kind="play",
+        )
+        self.s["buttons"] = [
+            dict(
+                name="Reading",
+                enabled=True,
+                button="up",
+                gesture="single",
+                actions=[assignment],
+            )
+        ]
+        self.e.cfg["profiles"]["Example"] = deepcopy(self.s)
+        a.update(title="Evening", seconds=33, level=60)
+        validate(json.loads(json.dumps(self.e.cfg)))
+        await self.e.execute("d", self.s["buttons"][0])
+        played = next(iter(self.e.active["d"].values()))[0]
+        self.assertEqual(
+            (played["title"], played["seconds"], played["level"], played["speed"]),
+            ("Evening", 33, 25, 2),
+        )
+        self.assertEqual(a["level"], 60)
+        self.assertNotIn("schedule", self.e.cfg["profiles"]["Example"])
+        self.assertEqual(self.e.group("d", dict(animation="dusk")), [1, 3])
+
+    async def test_schedules_selected_only_and_reconnect(self):
+        for k in ["smartbulbmode", "localprotection"]:
+            self.d["hw"][k] = dict(
+                ref="e:" + k, title=k, domain="select", writable=True
+            )
+            self.e.resources["e:" + k] = dict(entity="select." + k)
+            self.h.states.async_set(
+                "select." + k, "Disabled", dict(options=["Enabled", "Disabled"])
+            )
+        self.e.devices["other"] = deepcopy(self.d)
+        when = time.time() + 7200
+        op = dict(
+            op="vacation",
+            keys=["d", "other"],
+            confirmed=True,
+            revision=0,
+            enable=True,
+            due=when,
+        )
+        self.assertEqual(await operation(self.e, op), {"d": [], "other": []})
+        snapshots = deepcopy(self.e.db["vacation"])
+        await operation(self.e, op | dict(keys=["d"], due=when + 3600))
+        self.assertEqual(self.e.db["schedule"]["other"]["due"], when)
+        self.assertEqual(self.e.db["schedule"]["d"]["due"], when + 3600)
+        await operation(self.e, op | dict(keys=["d"], due=None))
+        self.assertEqual(self.e.db["vacation"], snapshots)
+        self.e.devices["other"]["online"] = False
+        self.e.db["schedule"]["other"]["due"] = time.time() - 10
+        await self.e.reconcile()
+        self.assertIn("other", self.e.db["vacation"])
+        self.e.devices["other"]["online"] = True
+        await self.e.reconcile()
+        self.assertEqual(set(self.e.db["vacation"]), {"d"})
+        await self.e.vacation("d", False)
+        self.assertFalse(self.e.db["schedule"])
+
+    def test_firmware_variants(self):
+        for name, want in [("Warp Drive", "slow_rising"), ("Lighthouse", "slow_blink")]:
+            a = BUILTINS[name] | dict(variant="slow")
+            self.assertEqual(self.e.render(a, 0, LEDS)[1][0], want)
+            self.e.cfg["animations"][name] = a
+        validate(self.e.cfg)
+        self.e.cfg["animations"]["Heartbeat"] = BUILTINS["Heartbeat"] | dict(
+            effect="solid"
+        )
+        with self.assertRaisesRegex(ValueError, "fixed"):
+            validate(self.e.cfg)
+
+    def test_wall_time(self):
+        from custom_components.flicker_fox import local_due
+
+        for t in ["2026-03-08T02:30", "2026-11-01T01:30"]:
+            with self.assertRaises(ValueError):
+                local_due(t, "America/New_York")
+        self.assertEqual(
+            local_due("2026-07-02T12:00", "America/New_York"),
+            local_due("2026-07-02T16:00", "UTC"),
+        )
+
+    def test_low_fractions_and_hold_last_frame(self):
+        from custom_components.flicker_fox.effects import meter
+
+        for p, v in [(1, 7), (5, 35), (10, 70)]:
+            self.assertAlmostEqual(meter(p, 100)[1][2], v)
+            self.assertFalse(any(meter(p, 100)[i][2] for i in range(2, 8)))
+        a = dict(
+            effect="sequence",
+            repeat=False,
+            frames=[dict(color="#ff0000", leds=[n], level=90, time=1) for n in (1, 2)],
+        )
+        self.assertEqual(set(frame(a, 4.1, LEDS, [])), {2})
 
 
 class Displays(unittest.TestCase):

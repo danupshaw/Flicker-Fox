@@ -157,6 +157,9 @@ def command(d, index, effect, color, level, seconds):
     choices = PIXEL if index else BAR
     if index not in range(8) or effect not in choices or not 0 <= level <= 100:
         raise ValueError("Unsupported LED command")
+    # An off notification masks the underlying default. Clearing exposes it.
+    if round(level) == 0 and effect != "clear_effect":
+        effect = "off"
     values = dict(
         effect=effect, color=hue(color), level=round(level), duration=duration(seconds)
     )

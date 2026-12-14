@@ -1,4 +1,4 @@
-# Flicker Fox 0.2.0 · setup and recovery
+# Flicker Fox 0.3.0 · setup and recovery
 
 Follow the [installation steps](README.md#installation) first. The integration uses the existing Home Assistant connection to each switch. It does not replace firmware, pair devices or change wiring parameters during discovery.
 
@@ -11,7 +11,15 @@ Follow the [installation steps](README.md#installation) first. The integration u
 | [Red VZW30-SN](https://help.inovelli.com/en/articles/14286109-red-series-on-off-switch-parameters) | Z-Wave JS | Central Scene, configuration parameter 99 and individual effect parameters 64–94 at steps of five | Simulated |
 | [Red VZW31-SN](https://help.inovelli.com/en/articles/8423058-red-series-dimmer-switch-setup-instructions-home-assistant-z-wave-js) | Z-Wave JS | Central Scene and masked LED commands | Simulated |
 
-Actual event and effect delivery depends on firmware, discovery and controller support. On v0.1.0, VZM30-SN MQTT testing confirmed KITT, Heartbeat, Warp Drive, center-out Welcome Wiggle, simultaneous segment colors, signed dimming, test stop and status restoration. New v0.2.0 behavior has automated coverage and awaits field verification. Matter/Thread, earlier LZW models, fan controllers and unrelated lights are excluded from the switch selector. Lights remain available as action targets.
+Actual event and effect delivery depends on firmware, discovery and controller support. On v0.1.0, VZM30-SN MQTT testing confirmed KITT, Heartbeat, Warp Drive, center-out Welcome Wiggle, simultaneous segment colors, signed dimming, test stop and status restoration. Field testing on v0.2.0 confirmed Hue dimming and identified low-level feedback issues. v0.3.0 has automated coverage. Physical acceptance remains open. Matter/Thread, earlier LZW models, fan controllers and unrelated lights are excluded from the switch selector. Lights remain available as action targets.
+
+## Upgrading and navigation
+
+Keep the existing integration entry. An upgrade archives the previous nonempty configuration once. Import accepts portable file versions 1–3. A profile copies the meter, stable target references and animation overrides. Shared animation definitions travel in the animation library. Active Guest Mode transactions and schedules stay with the physical switch on the originating server.
+
+The entire panel scrolls. Open target selectors have their own scrollable results. **Filter the switch list** narrows the dropdown by area, floor or label. Registry changes trigger discovery automatically. Appearance changes the panel theme only.
+
+The detective fox ships in the integration's [local branding folder](custom_components/flicker_fox/brand/icon.png). Home Assistant [supports local brands from 2026.3](https://developers.home-assistant.io/docs/creating_integration_brand/). The panel header loads the same file through a versioned static URL. The standard sidebar panel registration uses an icon identifier and retains a switch glyph. Marketplace controls its own artwork cache. If an older panel appears after an upgrade, restart once and reload the browser.
 
 ## First rule
 
@@ -26,6 +34,14 @@ In **Button Manager**, choose the physical button and gesture. A check marks a c
 
 Upper, lower and favorites support single through five taps, held and release where reported. Firmware can intercept gestures. A zero delay may suppress multi-tap. A double configuration tap may dismiss notifications. Avoid assigning setup combinations and never use long configuration holds for testing.
 
+## Brightness Meter Settings
+
+In LED Manager choose button-only, any source or disabled. Existing gestures retain their feedback settings until you customize the switch meter. Select **Brightness changes from any source**, add lights or native light groups, then save. When existing brightness actions share one target list, you can reuse it. Review explicit selections when different gestures control different lights. No separate HA automation is needed.
+
+A hold follows its own targets. Outside a hold, the selected monitored lights are aggregated together in their configured order. Missing and non-dimmable readings are skipped. The meter uses reported brightness divided by 255. Each segment covers one seventh of the range. At 5% the first segment receives 35% of the configured maximum before any night reduction. The final output is rounded to an integer. Unlit segments use the temporary off effect so clearing the meter can reveal the current lower-priority display.
+
+The default linger is three seconds. Finishing a sample can extend it on a busy network. Check **Settings & Diagnostics** for the last dispatched segment, effect, level and command count. These describe service calls, not measured light output. Compare with Individual LED Testing. Adjacent glow may remain even with off commands. No unverified calibration curve is applied.
+
 ## LEDs and Color Echo
 
 Start in **LED Manager**. LED 1 is at the bottom. Create groups or reserve segments. In **Notification Rules**, select the segments, source, optional conditions and response. Use a status rule for an indicator that should track a lock, door or light continuously. Use a state change, zone count change, HA event type or gesture for a temporary overlay. Event triggers match the event type only. Switches must opt into broadcasts.
@@ -38,7 +54,11 @@ Choose default lights for **Color Echo** in LED Manager. To mirror a group conti
 
 ## Animation Studio
 
-Choose a built-in preset and **Duplicate animation** to customize it. Use **Create custom animation** to define frames, segments, colors and relative intensities. Save, then select **Flicker Fox** in the Home Assistant action picker. **Play animation** accepts multiple switches, a preset, optional shared group name, RGB, intensity, duration, priority and speed. **Stop animation** can narrow the selection by preset and group. Refresh the action editor after changing the library. Choose a group present on every target.
+Select a preset and choose **Edit animation**. Firmware effects expose settings while keeping the underlying effect fixed. Full-bar blink, chase and travel families offer supported discrete speeds. Flicker Fox built-ins can be customized and reset with Restore original. User animations can be renamed, duplicated or deleted after removing references. Renaming changes the display name while preserving the action identifier. **Duplicate animation** creates a separate identifier.
+
+Default segment selections seed new assignments. A group selected in Studio copies its segment numbers for portability. Existing assignments keep their own segment selection. In Button Manager or Notification Rules expand Playback overrides and check only the settings to replace. Uncheck to follow the latest saved value. Status rules follow their condition instead of a countdown. A non-repeating sequence holds the last step until expiration. The simulator loops for comparison. Test on switch uses unsaved edits for up to two minutes, or ten seconds for continuous playback.
+
+Use **Create custom animation** to define frames, segments, colors and relative intensities. Save, then select **Flicker Fox** in the Home Assistant action picker. **Play animation** accepts multiple switches, a preset, optional shared group name, RGB, intensity, duration, priority and speed. **Stop animation** can narrow the selection by preset and group. Refresh the action editor after changing the library. Choose a group present on every target.
 
 Duration controls total playback. Speed controls progression where adjustable. A short duration may truncate a fill. Individual LED Testing in LED Manager uses temporary overrides. Stop test playback to reveal the current winning display. Adjacent colors may blend through the diffuser. Power Down now requests red (hue zero). Existing copies retain their own colors.
 
@@ -58,9 +78,15 @@ Hardware shows available configuration entities and diagnostics. A missing contr
 
 Guest Mode requires readable and writable Smart Bulb Mode and local protection controls. It records their previous values before attempting changes, pauses rules and disables those two options. Check each target. A failed change leaves the snapshot available and rules paused. Restore after reviewing reported values, or keep the current settings if you made a manual change. A dedicated triple, quadruple or quintuple gesture can toggle this mode while HA is online. Do not assign it until conventional switching is safe.
 
-Choose a restoration time or leave Guest Mode active indefinitely. Home Assistant reconciles overdue schedules after startup when the required controls report. Check the result for each switch. If reported settings differ from the expected guest state, review manual changes before resuming. External automations remain active.
+Check one or more switches and select a shared restoration time or manual restoration. Enable or update applies only to checked devices. Select one active device and repeat to replace its schedule without changing the saved recovery values. Restore now removes its schedule after verification. Times use the Home Assistant timezone. Choose another time if a daylight-saving transition skips or repeats a local time.
+
+Home Assistant evaluates due records on discovery and every ten seconds while running. You may close every browser. An offline switch remains pending. A mismatch, interrupted write or partial failure requires review. No action can run while Home Assistant is offline. Home Assistant reconciles overdue schedules after startup when the required controls report. Check the result for each switch. If reported settings differ from the expected guest state, review manual changes before resuming. External automations remain active.
 
 On the [Blue on/off model](https://help.inovelli.com/en/articles/11689893-blue-series-on-off-switch-parameters), parameters 53 and 54 enable local double-tap brightness for the upper and lower paddles. Parameters 55 and 56 set those respective levels. The relay in on/off mode cannot vary load brightness. Check the exact model and firmware before applying any profile.
+
+**Advanced Electrical Settings** groups P53 with P55 and P54 with P56 where exposed. Available ranges come from the device. Firmware matters, especially on the [Blue dimmer](https://help.inovelli.com/en/articles/8189241-blue-series-dimmer-switch-parameters) and [Red dimmer](https://help.inovelli.com/en/articles/8201814-red-series-dimmer-switch-parameters). Verify the physical installation before making any change.
+
+A compatible wired auxiliary switch provides another control point. P123, when exposed, can distinguish its scenes from main paddle taps. The documented Blue MQTT action lists provide up, down and config events. Flicker Fox does not invent an auxiliary button from these events. Use a native HA event automation for separately reported auxiliary scenes.
 
 ### Offline operation
 
@@ -84,7 +110,7 @@ Hold the indicated paddle throughout the taps until the confirmation appears, th
 
 ### Physical acceptance checklist
 
-1. Confirm v0.2.0, existing gesture assignments, enabled states and profile names. Verify a single tap fires once.
-2. On a safe dimmable target, compare 25% and 50% to the meter, hold in both directions, change brightness externally and release. Confirm linger and current status restoration.
-3. Test seven colors, Aurora, Celebration and both cumulative fills. Compare Power Down against a pure red segment. Stop a test over an active status and check restoration.
-4. Check the picker and bottom controls on an iPhone. Only on a suitable wired load during a planned window, verify Guest Mode readback and scheduled restoration. Review any unexpected change before retrying.
+1. Confirm v0.3.0 and the header icon. Try scrolling near the edges, over expanded hardware settings and in a long search list on desktop and phone.
+2. Select a known dimmable group in any-source mode. Compare HA readings near 1%, 5%, 10% and 50% with the display. Check a paddle hold, external adjustment and restoration. Compare upper-segment glow against Individual LED Testing.
+3. Rename an assigned custom animation and override one setting on one gesture. Verify the other assignment still uses Studio defaults.
+4. During a safe window on a suitable wired load, check a short scheduled Guest Mode session with all panels closed. Confirm physical settings and prior rule states afterward.

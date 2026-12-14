@@ -1,14 +1,13 @@
-# Flicker Fox v0.2.0
+# Flicker Fox v0.3.0
 
-Choose a paddle and see its configured gestures together. Search lights and groups by name or entity ID, name conditions and actions, and add LED responses directly to a gesture.
+- Scroll over the full panel, including desktop margins. The header shows the approved detective fox.
+- Open **LED Manager → Brightness Meter Settings** to follow selected lights from any controller. Existing switches keep button-only activation by default. Inactive segments now receive explicit off commands.
+- Choose **Edit animation** to customize presets. Change individual playback settings in buttons and notifications without copying the animation. Rename a custom preset without breaking assignments.
+- Open **Advanced Electrical Settings** for local load controls and paired double-tap parameters. Check sensor readings without expanding each row.
+- Schedule Guest Mode restoration for one switch or a selection using Home Assistant time. The backend retains pending restoration through outages.
 
-- Brighten or dim by a step or until release. The seven-segment meter follows reported light brightness and lingers for three seconds by default.
-- Try seven colors together in Individual LED Testing. Power Up and Power Down now fill and empty cumulatively. Aurora and Celebration use multiple hues.
-- Schedule Guest Mode restoration or restore manually. Review individual physical settings separately when copying profiles.
-- Review dated configuration backups and adjust retention. Save errors now identify the affected assignment.
+## Upgrade
 
-## Updating from v0.1.0
+Back up Home Assistant, update the existing installation, restart once and refresh the panel. Keep the integration entry. The first upgrade saves a software snapshot for an existing configuration. Check selected devices and assignments before testing. Physical results depend on firmware, light reporting and the radio network.
 
-Back up Home Assistant, install the update, restart once and refresh the sidebar. Keep the existing integration entry. Existing assignments, enabled states, signed adjustments, saved animations, themes and profiles carry forward. Newly saved programming takes effect immediately.
-
-Segment updates are paced and may lag the preview. Verify the wired load before using Guest Mode. See the [guide](https://github.com/danupshaw/Flicker-Fox/blob/v0.2.0/GUIDE.md) for compatibility, recovery and physical checks.
+[Setup, recovery and physical checks](https://github.com/danupshaw/Flicker-Fox/blob/v0.3.0/GUIDE.md)

@@ -27,7 +27,7 @@ from .schema import (
 )
 
 DOMAIN = "flicker_fox"
-URL = "/flicker_fox_static/0.2.0/panel.js"
+URL = "/flicker_fox_static/0.3.0/panel.js"
 SERVICES = ("play_animation", "stop_animation")
 
 
@@ -49,7 +49,12 @@ def register(e):
                 "animation": dict(
                     name="Animation",
                     required=play,
-                    selector=select(list(BUILTINS | e.cfg["animations"])),
+                    selector=select(
+                        [
+                            dict(value=k, label=v.get("title", k))
+                            for k, v in (BUILTINS | e.cfg["animations"]).items()
+                        ]
+                    ),
                 ),
             }
             if groups:
@@ -98,8 +103,35 @@ def register(e):
                     e.stop(k, group, name)
                 else:
                     a = e.animation(name) | data
+                    if "speed" in data:
+                        variable = a["effect"] in (
+                            "colors",
+                            "northern_lights",
+                            "fill_down",
+                            "fill_up",
+                            "sequence",
+                        ) or (a["effect"] == "echo" and a.get("mode") == "rotate")
+                        check(
+                            variable
+                            or (
+                                a["effect"] == "scanner"
+                                and data["speed"] in (0.5, 1, 2)
+                            ),
+                            "This preset has fixed or discrete timing. Omit speed or save a firmware rate in Animation Studio.",
+                        )
+                    if "color" in data:
+                        check(
+                            a["effect"] not in ("echo", "sequence", "aurora", "off"),
+                            "Edit this preset’s colors in Animation Studio.",
+                        )
                     effect(a)
-                    e.play(k, a, e.group(k, dict(group=group)), priority, name)
+                    e.play(
+                        k,
+                        a,
+                        e.group(k, dict(group=group, animation=name)),
+                        priority,
+                        name,
+                    )
         except (ValueError, KeyError, TypeError) as exc:
             raise HomeAssistantError(str(exc)) from exc
 
@@ -133,6 +165,24 @@ def register(e):
     describe()
 
 
+def local_due(value, zone):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    wall = datetime.fromisoformat(value)
+    check(wall.tzinfo is None, "Enter a Home Assistant local time")
+    tz = ZoneInfo(zone)
+    times = {wall.replace(tzinfo=tz, fold=f).timestamp() for f in (0, 1)}
+    times = {
+        t for t in times if datetime.fromtimestamp(t, tz).replace(tzinfo=None) == wall
+    }
+    check(
+        len(times) == 1,
+        "This local time is skipped or repeated by daylight saving. Choose another time.",
+    )
+    return times.pop()
+
+
 async def operation(e, p):
     op = p["op"]
     if op == "get":
@@ -144,6 +194,9 @@ async def operation(e, p):
             history=history(e.db),
             schedule=e.db.get("schedule", {}),
             traffic=e.traffic,
+            last_led=e.last_led,
+            zone=e.hass.config.time_zone,
+            completed=e.db.get("completed", {}),
             resources=e.resources,
             devices={k: e.describe(v) for k, v in e.devices.items()},
             builtins=BUILTINS,
@@ -241,6 +294,8 @@ async def operation(e, p):
             archive(e.db, snapshot, "Physical settings reviewed")
             await e.store.async_save(e.db)
         due = p.get("due")
+        if p.get("local"):
+            due = local_due(p["local"], e.hass.config.time_zone)
         if due is not None:
             check(
                 type(due) in (float, int) and time.time() < due < 32503680000,
@@ -323,14 +378,21 @@ async def async_setup_entry(hass, entry):
     if db is None:
         db = dict(config=EMPTY, revision=0, backups=[], vacation={})
     validate(db["config"])
-    if db.get("format", 1) == 1:
+    if db.get("format", 1) < 3:
         if db["revision"] or db["config"] != EMPTY:
-            archive(db, db["config"], "Before 0.2.0 upgrade")
-        db["format"] = 2
+            archive(db, db["config"], "Before 0.3.0 upgrade")
+        db["format"] = 3
         await store.async_save(db)
     if not hass.data.get(DOMAIN + "_registered"):
         await hass.http.async_register_static_paths(
-            [StaticPathConfig(URL, str(Path(__file__).with_name("panel.js")), False)]
+            [
+                StaticPathConfig(URL, str(Path(__file__).with_name("panel.js")), False),
+                StaticPathConfig(
+                    URL.replace("panel.js", "icon.png"),
+                    str(Path(__file__).with_name("brand") / "icon.png"),
+                    True,
+                ),
+            ]
         )
         ws.async_register_command(hass, manage)
         hass.data[DOMAIN + "_registered"] = True
