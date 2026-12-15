@@ -14,7 +14,7 @@ with sync_playwright() as p:
     page.route(
         "http://fixture.test/",
         lambda route: route.fulfill(
-            body="<style>body{margin:0;height:100vh}</style><flicker-fox-panel-v040></flicker-fox-panel-v040>",
+            body="<style>body{margin:0}ha-panel-custom{display:block}</style><ha-panel-custom><flicker-fox-panel-v041></flicker-fox-panel-v041></ha-panel-custom>",
             content_type="text/html",
         ),
     )
@@ -24,26 +24,37 @@ with sync_playwright() as p:
         == Path("artwork/icons/02-retro-gadget-detective.png").read_bytes()
     )
     page.route(
-        "**/flicker_fox_static/0.4.0/icon.png",
+        "**/flicker_fox_static/0.4.1/icon.png",
         lambda route: route.fulfill(path=str(icon)),
     )
     page.goto("http://fixture.test/")
     page.route(
-        "**/flicker_fox_static/0.4.0/panel.js",
+        "**/flicker_fox_static/0.4.1/panel.js",
         lambda r: r.fulfill(path="custom_components/flicker_fox/panel.js"),
     )
     page.evaluate(
         "customElements.define('flicker-fox-panel',class extends HTMLElement {})"
     )
+    page.route(
+        "**/flicker_fox_static/0.4.1/loader.js",
+        lambda r: r.fulfill(path="custom_components/flicker_fox/loader.js"),
+    )
+    page.evaluate(
+        "customElements.define('flicker-fox-panel-v040',class extends HTMLElement {})"
+    )
     page.add_script_tag(
-        url="http://fixture.test/flicker_fox_static/0.4.0/panel.js", type="module"
+        url="http://fixture.test/flicker_fox_static/0.4.1/loader.js", type="module"
     )
     page.evaluate("""()=>{
- window.fox=document.querySelector('flicker-fox-panel-v040')
+ window.loader=document.querySelector('flicker-fox-panel-v041')
  window.data={config:{switches:{},settings:{},profiles:{},animations:{},theme:{}},devices:{d:{name:'Reading room',model:'VZM30-SN',firmware:'1.03',proto:'mqtt',ready:true,online:true,hw:{smartbulbmode:{title:'Smart bulb mode',domain:'select',writable:true,ref:'e:s',value:'Disabled',options:['Disabled','Smart Bulb Mode']}}}},resources:{'e:a':{name:'Table lamps',entity:'light.table',domain:'light'}},bar:['solid','pulse'],pixel:['solid'],builtins:{'KITT Scanner':{effect:'scanner',color:'#ff0000',level:80,speed:1,seconds:10}},revision:0,backups:0,vacation:{},log:[]}
- fox.hass={connection:{},states:{},themes:{darkMode:false},callWS:async({payload:p})=>{if(p.op==='get')return data;if(p.op==='save'){data.config=structuredClone(p.config);data.revision++;return data}}}
+ loader.hass={connection:{},states:{},themes:{darkMode:false},callWS:async({payload:p})=>{if(p.op==='get')return data;if(p.op==='save'){data.config=structuredClone(p.config);data.revision++;return data}}}
  }""")
     page.wait_for_selector("h1")
+    page.evaluate("window.fox=loader.app")
+    assert page.evaluate(
+        "fox.scroller.clientHeight===innerHeight && loader.offsetHeight>0"
+    )
     page.wait_for_function("fox.root.querySelector('.logo img').naturalWidth>0")
     tip = page.locator("h1 .info")
     tip.hover()
@@ -83,6 +94,8 @@ with sync_playwright() as p:
             assert page.evaluate("fox.style.colorScheme") == (
                 "dark" if i % 2 else "light"
             )
+            assert page.locator("h1").is_visible()
+            assert page.evaluate("fox.scroller.clientHeight===innerHeight")
             assert page.evaluate("fox.scrollWidth<=fox.clientWidth+1"), (w, i)
             assert page.evaluate(
                 "[...fox.root.querySelectorAll('button')].every(b=>!b.offsetWidth||b.offsetHeight>=44)"
@@ -158,7 +171,7 @@ with sync_playwright() as p:
         page.get_by_text("Export all").click()
     down.value.save_as("/tmp/flicker.json")
     obj = json.loads(Path("/tmp/flicker.json").read_text())
-    assert obj["schema"] == 4 and obj["version"] == "0.4.0"
+    assert obj["schema"] == 4 and obj["version"] == "0.4.1"
     assert (
         obj["data"]["profiles"]["Working profile"]["buttons"][0]["actions"][0]["name"]
         == "Lights on"
@@ -297,4 +310,49 @@ with sync_playwright() as p:
     page.evaluate("data.devices={};fox.data.devices={};fox.go(0)")
     assert page.get_by_text("Waiting for a switch").count()
     assert not errors, errors
+    for failure in ("asset", "syntax", "socket", "data"):
+        tab = browser.new_page()
+        tab.set_default_timeout(5000)
+        tab.route(
+            "http://fixture.test/",
+            lambda r: r.fulfill(
+                body="""<flicker-fox-panel-v041></flicker-fox-panel-v041><script type="module" src="/loader.js"></script>""",
+                content_type="text/html",
+            ),
+        )
+        tab.route(
+            "**/loader.js",
+            lambda r: r.fulfill(path="custom_components/flicker_fox/loader.js"),
+        )
+
+        def bundle(r):
+            if failure == "asset":
+                r.abort()
+            elif failure == "syntax":
+                r.fulfill(body="const !", content_type="text/javascript")
+            else:
+                r.fulfill(path="custom_components/flicker_fox/panel.js")
+
+        tab.route("**/panel.js", bundle)
+        tab.goto("http://fixture.test/")
+        tab.evaluate(
+            """f=>document.querySelector('flicker-fox-panel-v041').hass={callWS:async()=>{if(f==='socket')throw Error('private detail');return {devices:{},config:null}}}""",
+            failure,
+        )
+        notice = tab.get_by_role("alert")
+        assert "0.4.1 failed to load" in notice.inner_text()
+        assert "private detail" not in notice.inner_text()
+        assert tab.get_by_role("button", name="Reload panel").is_visible()
+        if failure == "asset":
+            failure = "ok"
+            tab.get_by_role("button", name="Reload panel").click()
+            tab.wait_for_selector("flicker-fox-content-v041", state="attached")
+            tab.evaluate(
+                "document.querySelector('flicker-fox-panel-v041').hass={connection:{},callWS:async()=>({devices:{},config:{switches:{}}})}"
+            )
+            tab.wait_for_selector("h1")
+        tab.close()
+    print(
+        "Recovery passed for bundle, syntax, WebSocket and invalid configuration failures"
+    )
     browser.close()

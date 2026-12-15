@@ -1,11 +1,7 @@
-# Flicker Fox v0.4.0
+# Flicker Fox v0.4.1
 
-- Scroll the entire panel, including the margins. Open help beside the relevant control. Named button actions update as you type.
-- Manage Guest Mode from individual switch cards or select multiple switches for a shared schedule. Restore one, selected or all active switches.
-- Compare current and proposed hardware values in Profiles. **Prepare unsaved changes** creates a draft. Save software changes and confirm physical changes separately.
-- Adjust firmware speed in supported steps or use a software sequence for adjustable timing. Duration remains independent.
-- Start a full brightness meter with one native command on an unreserved bar. Follow external light reports through built-in monitoring or an optional [Home Assistant blueprint](https://github.com/danupshaw/Flicker-Fox/blob/v0.4.0/custom_components/flicker_fox/blueprints/brightness_meter.yaml).
+This patch restores the sidebar on Home Assistant layouts where v0.4.0 opened a blank page. Scrolling, Guest Mode, saved animations and the brightness meter remain available. A separate loader now shows a versioned error and reload button if the main script or initial configuration request fails.
 
-Back up Home Assistant, update the existing integration and restart Home Assistant. Reload the sidebar and confirm 0.4.0 in the footer. Existing settings carry forward. No automation is created automatically.
+Update Flicker Fox in Marketplace, restart Home Assistant when convenient and reopen the panel. Check for 0.4.1 in the footer. Keep your existing integration entry and settings. No reset or new automation setup is needed.
 
-The panel passed wheel tests in local Home Assistant. Real trackpad behavior, radio timing, LED blending and relay operation still need field checks. [Setup and recovery](https://github.com/danupshaw/Flicker-Fox/blob/v0.4.0/GUIDE.md)
+[Installation and troubleshooting](https://github.com/danupshaw/Flicker-Fox/blob/v0.4.1/GUIDE.md#panel-troubleshooting)

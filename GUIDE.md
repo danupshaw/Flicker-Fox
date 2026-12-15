@@ -1,4 +1,4 @@
-# Flicker Fox 0.4.0 · setup and recovery
+# Flicker Fox 0.4.1 · setup and recovery
 
 Follow the [installation steps](README.md#installation) first. The integration uses the existing Home Assistant connection to each switch. It does not replace firmware, pair devices or change wiring parameters during discovery.
 
@@ -11,7 +11,7 @@ Follow the [installation steps](README.md#installation) first. The integration u
 | [Red VZW30-SN](https://help.inovelli.com/en/articles/14286109-red-series-on-off-switch-parameters) | Z-Wave JS | Central Scene, configuration parameter 99 and individual effect parameters 64–94 at steps of five | Simulated |
 | [Red VZW31-SN](https://help.inovelli.com/en/articles/8423058-red-series-dimmer-switch-setup-instructions-home-assistant-z-wave-js) | Z-Wave JS | Central Scene and masked LED commands | Simulated |
 
-Actual event and effect delivery depends on firmware, discovery and controller support. On v0.1.0, VZM30-SN MQTT testing confirmed KITT, Heartbeat, Warp Drive, center-out Welcome Wiggle, simultaneous segment colors, signed dimming, test stop and status restoration. Field testing on v0.2.0 confirmed Hue dimming and identified low-level feedback issues. v0.4.0 has automated coverage. Physical acceptance remains open. Matter/Thread, earlier LZW models, fan controllers and unrelated lights are excluded from the switch selector. Lights remain available as action targets.
+Actual event and effect delivery depends on firmware, discovery and controller support. On v0.1.0, VZM30-SN MQTT testing confirmed KITT, Heartbeat, Warp Drive, center-out Welcome Wiggle, simultaneous segment colors, signed dimming, test stop and status restoration. Field testing on v0.2.0 confirmed Hue dimming and identified low-level feedback issues. v0.4.1 has automated coverage. Physical acceptance remains open. Matter/Thread, earlier LZW models, fan controllers and unrelated lights are excluded from the switch selector. Lights remain available as action targets.
 
 ## Upgrading and navigation
 
@@ -118,15 +118,19 @@ Hold the indicated paddle throughout the taps until the confirmation appears, th
 - **No switch** — check manufacturer, model identifier and integration, then refresh. Multiple matching identities are excluded. Re-pairing with a new identifier may require profile remapping.
 - **Missing MQTT commands** — check HA MQTT discovery, current device state topic and Z2M availability. Flicker Fox uses discovery metadata, ignores retained gestures and listens to the device JSON and action subtopic. Conflicting topics prevent publishing. No action sensor is required.
 - **Unexpected LED behavior** — check reserved segments, priority, active rules and other automations. Check whether a continuous effect needs to be stopped. A reporting sensor is read-only.
-- **Settings changed elsewhere** — export unsaved work if needed, reload and reapply. For an installation problem, remove the integration entry and restore your backup if needed.
+- **Settings changed elsewhere** — export unsaved work if needed, reload and reapply. Keep the existing integration entry during upgrades.
 
 ### Panel troubleshooting
 
-Check for 0.4.0 at the bottom after restarting and reloading the app. If scrolling fails, compare a fresh browser tab with the companion app. Record client version, zoom, pointer position, open dialogs and whether the sidebar itself scrolls. In browser developer tools check for a successful /flicker_fox_static/0.4.0/panel.js request.
+Update in place from v0.3.0 or v0.4.0. Version 0.4.1 keeps storage format 4 and the upgrade backup for older configurations. No switch reconfiguration is required.
+
+If the recovery screen appears, note the version and message and select **Reload panel**. If it persists, check **Settings → System → Logs** and the browser console for Flicker Fox. If Home Assistant cannot load the initial loader itself, the panel cannot display its own error. Check the network requests for both loader.js and panel.js. Keep credentials, device identifiers and full logs private.
+
+Check for 0.4.1 at the bottom after restarting and reloading the app. If scrolling fails, compare a fresh browser tab with the companion app. Record client version, zoom, pointer position, open dialogs and whether the sidebar itself scrolls. In browser developer tools check for a successful /flicker_fox_static/0.4.1/panel.js request.
 
 ## Physical acceptance checklist
 
-1. Confirm v0.4.0 and the header icon. Try scrolling near the edges, over expanded hardware settings and in a long search list on desktop and phone.
+1. Confirm v0.4.1 and the header icon. Try scrolling near the edges, over expanded hardware settings and in a long search list on desktop and phone.
 2. Select a known dimmable group in any-source mode. Compare HA readings near 1%, 5%, 10% and 50% with the display. Check a paddle hold, external adjustment and restoration. Compare upper-segment glow against Individual LED Testing.
 3. Rename an assigned custom animation and override one setting on one gesture. Verify the other assignment still uses Studio defaults.
 4. During a safe window on a suitable wired load, check a short scheduled Guest Mode session with all panels closed. Confirm physical settings and prior rule states afterward.

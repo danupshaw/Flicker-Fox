@@ -129,7 +129,7 @@ details details{padding:12px;background:var(--page)}
 details details summary{font-size:15px}
 @media(max-width:600px){.top{padding-top:max(10px,env(safe-area-inset-top))}header{padding-top:0}.tools{background:var(--page);border-radius:16px;padding:4px}input:focus{scroll-margin-bottom:145px}dialog{padding:14px}main:has(input:focus)~.tools{visibility:visible}}
 
-:host{display:block;height:100%;--ink:var(--primary-text-color);--soft:var(--secondary-text-color);--page:var(--bb-palette-page);--plate:var(--bb-palette-section);--line:var(--divider-color);--card:var(--card-background-color);--blue:var(--primary-color);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);background:var(--page);overflow:auto;overscroll-behavior:contain}
+:host{display:block;height:100vh;height:calc(100dvh - var(--safe-area-inset-top, 0px) - var(--safe-area-inset-bottom, 0px));--ink:var(--primary-text-color);--soft:var(--secondary-text-color);--page:var(--bb-palette-page);--plate:var(--bb-palette-section);--line:var(--divider-color);--card:var(--card-background-color);--blue:var(--primary-color);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);background:var(--page);overflow:auto;overscroll-behavior:contain}
 *{box-sizing:border-box;min-width:0;overflow-wrap:anywhere}
 header{background:var(--page);position:sticky;top:0;z-index:3;border-bottom:1px solid var(--line)}
 main,.top{max-width:1040px;padding:18px 26px;margin:auto}
@@ -230,6 +230,8 @@ class FoxPanel extends HTMLElement {
     window.addEventListener("beforeunload", this.before);
     try {
       await this.load();
+      if (!this.isConnected) return;
+      this.onReady();
       this.timer = setInterval(() => this.animate(), 110);
       this.refresh = setInterval(() => {
         if (
@@ -238,10 +240,12 @@ class FoxPanel extends HTMLElement {
           !this.root.activeElement &&
           [0, 1, 2, 4, 6, 7, 9].includes(this.page)
         )
-          this.load().catch(() => {});
+          this.load().catch(() => this.say("Refresh failed. Check Home Assistant logs and retry."));
       }, 30000);
     } catch (e) {
-      this.root.innerHTML = "<p>" + esc(e.message) + "</p>";
+      this.onLoadFailure(this.data
+        ? "The panel could not display the configuration."
+        : "Could not retrieve the configuration from Home Assistant.");
     }
   }
   api(op, p = {}) {
@@ -3038,7 +3042,7 @@ class FoxPanel extends HTMLElement {
             {
               format: "flicker-fox",
               schema: 4,
-              version: "0.4.0",
+              version: "0.4.1",
               data,
               resources,
               guestSchedules: Object.fromEntries(
@@ -3420,7 +3424,7 @@ class FoxPanel extends HTMLElement {
     const draft = this.h.connection.flickerFoxDraft;
     this.root.innerHTML = `<style>${css}
 :host{display:block;position:relative;min-height:0;overflow:hidden;overscroll-behavior:auto}
-.viewport{position:absolute;inset:0;overflow:auto;display:flex;flex-direction:column;scroll-padding:145px 0 100px;-webkit-overflow-scrolling:touch;scrollbar-gutter:stable;touch-action:pan-y pinch-zoom}
+.viewport{position:relative;height:100%;overflow:auto;display:flex;flex-direction:column;scroll-padding:145px 0 100px;-webkit-overflow-scrolling:touch;scrollbar-gutter:stable;touch-action:pan-y pinch-zoom}
 .viewport main{flex:none} .viewport .tools{margin-top:auto}
 .tip{position:fixed}
 header,.tools{flex:none;position:sticky}
@@ -3434,11 +3438,11 @@ dialog,.results{overflow-y:auto;overscroll-behavior:contain}
 @media(max-height:450px){header{position:static}}
 .tools button{box-shadow:0 2px 7px #12233819}
 @media(max-width:600px){.tools{border-radius:0}header .top{padding-top:max(10px,env(safe-area-inset-top))}}
-</style><div class="viewport" tabindex="0" role="region" aria-label="Flicker Fox controls"><header><div class="top"><button aria-label="Open Home Assistant menu" class="logo" data-click="${this.bind(() => this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true })))}"><img alt="" src="/flicker_fox_static/0.4.0/icon.png">Flicker Fox</button>${pick}${nav}</div></header><main>
+</style><div class="viewport" tabindex="0" role="region" aria-label="Flicker Fox controls"><header><div class="top"><button aria-label="Open Home Assistant menu" class="logo" data-click="${this.bind(() => this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true })))}"><img alt="" src="/flicker_fox_static/0.4.1/icon.png">Flicker Fox</button>${pick}${nav}</div></header><main>
  ${d ? `<p class="${this.data.vacation[this.key] ? "warn" : d.online && d.ready ? "good" : "bad"}">● ${this.data.vacation[this.key] ? "Rules suspended" : !d.online ? "Unavailable" : !d.ready ? "LED commands unavailable · check adapter" : "Reporting"} · ${esc(d.model)}</p>` : ""}
  ${draft && !this.dirty && draft.revision === this.data.revision ? this.edit("Recover unsaved changes", () => (this.cfg = copy(draft.cfg))) : ""}
  <h1>${views[this.page]}${this.page === 0 ? this.info("Flicker Fox focuses on smart bulbs, programmable gestures and LED notifications. Conventional wired load controls are in Advanced Electrical Settings.") : ""}</h1>${content}
- <hr><div class="row"><small>Flicker Fox · 0.4.0</small>${this.btn(
+ <hr><div class="row"><small>Flicker Fox · 0.4.1</small>${this.btn(
    this.dirty ? "Discard & reload" : "Refresh",
    async () => {
      if (this.dirty && !confirm("Discard pending changes?")) return;
@@ -3476,5 +3480,5 @@ dialog,.results{overflow-y:auto;overscroll-behavior:contain}
     this.animate();
   }
 }
-if (!customElements.get("flicker-fox-panel-v040"))
-  customElements.define("flicker-fox-panel-v040", FoxPanel);
+if (!customElements.get("flicker-fox-content-v041"))
+  customElements.define("flicker-fox-content-v041", FoxPanel);

@@ -2,7 +2,15 @@
 
 Smart Switch Management and Notification Center for Home Assistant.
 
-**Status (2026-12-13)** · v0.4.0 corrective release. Earlier records remain below.
+**Status (2026-12-14)** · v0.4.1 sidebar correction. Earlier records remain below.
+
+## v0.4.1 blank panel investigation
+
+Downloaded both published ZIPs and compared the component files with their tags. In local Core 2026.12.2 with frontend 20261125.5, v0.3.0 occupied 453 pixels at a 740-pixel desktop height. Version 0.4.0 loaded its script, configuration and icon and built the Overview inside a zero-height panel. Its absolute viewport contributed no intrinsic height. The percentage-height host depended on a definite parent height that the HA custom panel did not provide. Earlier tests used a 100vh fixture and an older HA frontend.
+
+The scroll area now stays in normal flow inside a host sized to the dynamic viewport with safe-area allowances. The same setup measured 740 pixels. The versioned loader handles missing or invalid main scripts, startup timeouts, connection and rendering failures with fixed diagnostic messages. It cannot run if Home Assistant fails to fetch the loader itself.
+
+The browser regression fixture reproduces automatic parent sizing and checks visible height, old element registrations, recovery, reload, navigation, wheel and emulated touch input. Local embedded Chromium tests exercised clean startup and configurations saved through the v0.3.0 and v0.4.0 release code. Both populated cases retained settings through save and reload, displayed all 11 views at 375, 768 and 1440 pixels and passed wheel and touch checks. Switch inventory was simulated. Companion apps, physical touchscreens and hardware remain unverified. No feature rollback or format change.
 
 ## v0.4.0 evidence and remaining checks
 

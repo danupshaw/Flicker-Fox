@@ -489,7 +489,8 @@ class Core(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await async_setup_entry(self.h, None))
             runtime = self.h.data["flicker_fox"]
             paths = self.h.http.async_register_static_paths.call_args.args[0]
-            self.assertTrue(any(p.url_path.endswith("0.4.0/icon.png") for p in paths))
+            self.assertTrue(any(p.url_path.endswith("0.4.1/icon.png") for p in paths))
+            self.assertTrue(any(p.url_path.endswith("0.4.1/loader.js") for p in paths))
             self.assertTrue(self.h.data[DATA_PANELS]["flicker-fox"].require_admin)
             self.assertIn("flicker_fox/manage", self.h.data["websocket_api"])
             if not i:
@@ -622,6 +623,9 @@ class Core(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.e.tick("d", now + 1, 12))
         self.assertIn("clear_effect", self.calls[-1]["payload"])
 
+    async def test_v4_existing_store(self):
+        await self.test_v1_migration_real_store(4)
+
     async def test_v3_migration_real_store(self):
         await self.test_v1_migration_real_store(3)
 
@@ -669,8 +673,11 @@ class Core(unittest.IsolatedAsyncioTestCase):
             runtime = self.h.data["flicker_fox"]
             self.assertEqual(runtime.cfg, old["config"])
             self.assertEqual(runtime.db["vacation"], old["vacation"])
-            self.assertEqual(len(runtime.db["backups"]), 2)
-            self.assertEqual(runtime.db["backups"][0], old["config"])
+            if version == 4:
+                self.assertEqual(runtime.db["backups"], old["backups"])
+            else:
+                self.assertEqual(len(runtime.db["backups"]), 2)
+                self.assertEqual(runtime.db["backups"][0], old["config"])
             await async_unload_entry(self.h, None)
 
     async def test_guest_due_after_restart(self):

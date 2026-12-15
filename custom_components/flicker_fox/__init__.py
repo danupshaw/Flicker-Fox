@@ -27,7 +27,7 @@ from .schema import (
 )
 
 DOMAIN = "flicker_fox"
-URL = "/flicker_fox_static/0.4.0/panel.js"
+URL = "/flicker_fox_static/0.4.1/panel.js"
 SERVICES = ("play_animation", "stop_animation", "show_brightness_meter")
 
 
@@ -478,6 +478,11 @@ async def async_setup_entry(hass, entry):
     if not hass.data.get(DOMAIN + "_registered"):
         await hass.http.async_register_static_paths(
             [
+                StaticPathConfig(
+                    URL.replace("panel.js", "loader.js"),
+                    str(Path(__file__).with_name("loader.js")),
+                    False,
+                ),
                 StaticPathConfig(URL, str(Path(__file__).with_name("panel.js")), False),
                 StaticPathConfig(
                     URL.replace("panel.js", "icon.png"),
@@ -491,10 +496,10 @@ async def async_setup_entry(hass, entry):
     await panel_custom.async_register_panel(
         hass,
         "flicker-fox",
-        "flicker-fox-panel-v040",
+        "flicker-fox-panel-v041",
         sidebar_title="Flicker Fox",
         sidebar_icon="mdi:light-switch",
-        module_url=URL,
+        module_url=URL.replace("panel.js", "loader.js"),
         require_admin=True,
     )
     e = hass.data[DOMAIN] = Engine(hass, store, db)
