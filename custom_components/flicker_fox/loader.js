@@ -27,11 +27,11 @@ class FlickerFoxLoader extends HTMLElement {
     this.attempt = null;
     this.app = null;
     // Never log exceptions, state payloads, URLs or server-provided messages.
-    console.error("Flicker Fox 0.4.1", reason);
+    console.error("Flicker Fox 0.5.0", reason);
     const notice = document.createElement("section");
     notice.style.cssText = "display:block;padding:24px;max-width:38rem;line-height:1.6";
     notice.setAttribute("role", "alert");
-    notice.innerHTML = `<h2>Flicker Fox 0.4.1 failed to load</h2>
+    notice.innerHTML = `<h2>Flicker Fox 0.5.0 failed to load</h2>
       <p></p><button style="min-height:44px;padding:0 18px">Reload panel</button>
       <p>Check Settings → System → Logs in Home Assistant. In a desktop browser,
       open Developer Tools → Console and look for Flicker Fox. Share only the version and error shown here.</p>`;
@@ -42,12 +42,12 @@ class FlickerFoxLoader extends HTMLElement {
 
   async load() {
     const attempt = (this.attempt = Symbol());
-    this.textContent = "Loading Flicker Fox 0.4.1…";
+    this.textContent = "Loading Flicker Fox 0.5.0…";
     this.watch = setTimeout(() => this.fail("The panel or its connection timed out."), 25000);
     try {
       await import("./panel.js");
       if (attempt !== this.attempt) return;
-      const app = document.createElement("flicker-fox-content-v041");
+      const app = document.createElement("flicker-fox-content-v050");
       if (typeof app.init !== "function") throw new Error();
       this.app = app;
       app.onLoadFailure = (reason) => {
@@ -64,5 +64,5 @@ class FlickerFoxLoader extends HTMLElement {
   }
 }
 
-if (!customElements.get("flicker-fox-panel-v041"))
-  customElements.define("flicker-fox-panel-v041", FlickerFoxLoader);
+if (!customElements.get("flicker-fox-panel-v050"))
+  customElements.define("flicker-fox-panel-v050", FlickerFoxLoader);

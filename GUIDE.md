@@ -1,4 +1,4 @@
-# Flicker Fox 0.4.1 · setup and recovery
+# Flicker Fox 0.5.0 · setup and recovery
 
 Follow the [installation steps](README.md#installation) first. The integration uses the existing Home Assistant connection to each switch. It does not replace firmware, pair devices or change wiring parameters during discovery.
 
@@ -11,7 +11,7 @@ Follow the [installation steps](README.md#installation) first. The integration u
 | [Red VZW30-SN](https://help.inovelli.com/en/articles/14286109-red-series-on-off-switch-parameters) | Z-Wave JS | Central Scene, configuration parameter 99 and individual effect parameters 64–94 at steps of five | Simulated |
 | [Red VZW31-SN](https://help.inovelli.com/en/articles/8423058-red-series-dimmer-switch-setup-instructions-home-assistant-z-wave-js) | Z-Wave JS | Central Scene and masked LED commands | Simulated |
 
-Actual event and effect delivery depends on firmware, discovery and controller support. On v0.1.0, VZM30-SN MQTT testing confirmed KITT, Heartbeat, Warp Drive, center-out Welcome Wiggle, simultaneous segment colors, signed dimming, test stop and status restoration. Field testing on v0.2.0 confirmed Hue dimming and identified low-level feedback issues. v0.4.1 has automated coverage. Physical acceptance remains open. Matter/Thread, earlier LZW models, fan controllers and unrelated lights are excluded from the switch selector. Lights remain available as action targets.
+Actual event and effect delivery depends on firmware, discovery and controller support. On v0.1.0, VZM30-SN MQTT testing confirmed KITT, Heartbeat, Warp Drive, center-out Welcome Wiggle, simultaneous segment colors, signed dimming, test stop and status restoration. Field testing on v0.2.0 confirmed Hue dimming and identified low-level feedback issues. v0.5.0 has automated coverage. Physical acceptance remains open. Matter/Thread, earlier LZW models, fan controllers and unrelated lights are excluded from the switch selector. Lights remain available as action targets.
 
 ## Upgrading and navigation
 
@@ -34,6 +34,14 @@ In **Button Manager**, choose the physical button and gesture. A check marks a c
 
 Upper, lower and favorites support single through five taps, held and release where reported. Firmware can intercept gestures. A zero delay may suppress multi-tap. A double configuration tap may dismiss notifications. Avoid assigning setup combinations and never use long configuration holds for testing.
 
+## Copy button settings
+
+Select the destination switch and physical button in Button Manager. Choose **Copy button settings** and search for a programmed source by switch or button name. **All gestures** replaces that entire button, including paused assignments and linked notifications. Empty slots clear their counterparts. For one gesture, choose both the source and destination tap or hold.
+
+Review the replacement list and target identities. Remap missing references. A matching LED group can be reused. A missing or different group becomes an explicit segment selection. The optional switch-wide meter setting affects every paddle. Copied rules are independently editable and continue to reference shared animations. Home Assistant automations and electrical settings stay in place.
+
+**Cancel copy** closes the review. **Copy to draft** checks compatibility and changes the unsaved programming. **Save** activates it.
+
 ## Brightness Meter Settings
 
 In LED Manager choose button-only, any source, Home Assistant automation or disabled. Existing gestures retain their feedback settings until you customize the switch meter. Select **Brightness changes from any source**, add lights or native light groups, then save. When existing brightness actions share one target list, you can reuse it. Review explicit selections when different gestures control different lights. No separate HA automation is needed.
@@ -52,9 +60,15 @@ A hold follows its own targets. Outside a hold, the selected monitored lights ar
 
 The default linger is three seconds. Finishing a sample can extend it on a busy network. Check **Settings & Diagnostics** for the last dispatched segment, effect, level and command count. These describe service calls, not measured light output. Meter diagnostics include initial read time, report-to-dispatch delay, spacing, outstanding commands, superseded requests and convergence time in milliseconds. Suppressed counts unchanged comparisons across polling cycles. Compare with Individual LED Testing. Adjacent glow may remain even with off commands. No unverified calibration curve is applied.
 
+## LED Bar Automations & Notifications
+
+Type a notification name to see it beside the number immediately. Clearing the name restores the numbered heading. Duplicate a notification to edit an independent copy.
+
+Reservations protect individual segments from temporary displays below priority 90, including group effects and meter feedback. Persistent rules and alerts at 90 or higher still compete by priority. Reserve LED 7 and separately assign a lock status rule there to keep it visible during ordinary dimming. When an alert ends, the current winning state returns.
+
 ## LEDs and Color Echo
 
-Start in **LED Manager**. LED 1 is at the bottom. Create groups or reserve segments. In **Notification Rules**, select the segments, source, optional conditions and response. Use a status rule for an indicator that should track a lock, door or light continuously. Use a state change, zone count change, HA event type or gesture for a temporary overlay. Event triggers match the event type only. Switches must opt into broadcasts.
+Start in **LED Manager**. LED 1 is at the bottom. Create groups or reserve segments. In **LED Bar Automations & Notifications**, select the segments, source, optional conditions and response. Use a status rule for an indicator that should track a lock, door or light continuously. Use a state change, zone count change, HA event type or gesture for a temporary overlay. Event triggers match the event type only. Switches must opt into broadcasts.
 
 Higher priority wins on each LED. At equal priority, later status rules win, then the newest temporary request. Reserved segments accept status and temporary priorities of 90 or higher. When a request ends, the current winning state is recalculated. A dismiss event cancels temporary effects. Night intensity scales the result between the chosen local hours. Equal hours disable scaling.
 
@@ -68,7 +82,7 @@ Select a preset and choose **Edit animation**. Firmware effects expose settings 
 
 Use the firmware slider for the available speed steps. Fixed firmware timing cannot be changed. **Create adjustable sequence** makes an independent approximation where offered. New sequences have a 0.25× to 4× speed control. Faster steps may be skipped on the radio. Changing speed leaves duration alone.
 
-Default segment selections seed new assignments. A group selected in Studio copies its segment numbers for portability. Existing assignments keep their own segment selection. In Button Manager or Notification Rules expand Playback overrides and check only the settings to replace. Uncheck to follow the latest saved value. Status rules follow their condition instead of a countdown. A non-repeating sequence holds the last step until expiration. The simulator loops for comparison. Test on switch uses unsaved edits for up to two minutes, or ten seconds for continuous playback.
+Default segment selections seed new assignments. A group selected in Studio copies its segment numbers for portability. Existing assignments keep their own segment selection. In Button Manager or LED Bar Automations & Notifications expand Playback overrides and check only the settings to replace. Uncheck to follow the latest saved value. Status rules follow their condition instead of a countdown. A non-repeating sequence holds the last step until expiration. The simulator loops for comparison. Test on switch uses unsaved edits for up to two minutes, or ten seconds for continuous playback.
 
 Use **Create custom animation** to define frames, segments, colors and relative intensities. Save, then select **Flicker Fox** in the Home Assistant action picker. **Play animation** accepts multiple switches, a preset, optional shared group name, RGB, intensity, duration, priority and speed. **Stop animation** can narrow the selection by preset and group. Refresh the action editor after changing the library. Choose a group present on every target.
 
@@ -78,7 +92,7 @@ The virtual KITT scanner bounces with a fading trail. Physical full-bar playback
 
 ## Profiles, backups and recovery
 
-**Profiles** captures a switch's rules, groups, priorities, default Echo sources and readable writable configuration. Choose a saved profile or another switch. Select matching devices, review mappings, choose **Prepare unsaved changes**, inspect the draft and save. Hardware changes are presented separately for each target. Check every changed value, particularly wiring, output and startup settings. The shared animation library stays reusable. For Blue LED defaults, individual color 255 and intensity 101 inherit the bar setting. Whole-bar color 255 means white. Ordinary intensity is shown as a percentage. Hue swatches are approximate. Expand raw details to compare against the device documentation.
+**Profiles** captures a switch's rules, groups, priorities, default Echo sources and readable writable configuration. Choose a saved profile or another switch. Select matching devices, review mappings, choose **Preview configuration changes**, inspect the draft and save. **Discard profile preview** restores the pre-preview programming on affected switches, including any earlier unsaved edits. Subsequent edits to those switches are discarded. Hardware changes are presented separately for each target. Check every changed value, particularly wiring, output and startup settings. The shared animation library stays reusable. For Blue LED defaults, individual color 255 and intensity 101 inherit the bar setting. Whole-bar color 255 means white. Ordinary intensity is shown as a percentage. Hue swatches are approximate. Expand raw details to compare against the device documentation.
 
 **Backup & Restore** exports versioned JSON for one switch or the installation. Both include shared animations and settings. The full export includes profiles. The file contains resource names and rules. Store it privately and never enter credentials into rule names or values. Broker credentials, authentication data, logs, Guest Mode recovery records and radio topics are not part of the format.
 
@@ -88,9 +102,11 @@ Import only trusted files. Choose compatible destinations, remap missing targets
 
 Hardware shows available configuration entities and diagnostics. A missing control means the adapter lacks a suitable writable entity. Readback is based on HA state and can be optimistic. Confirm physical behavior. Review [Blue parameters](https://help.inovelli.com/en/articles/11689893-blue-series-on-off-switch-parameters) before changing the output mode or switch type. Never infer the wiring from a software value.
 
+A bulk action updates the individual records. Changing one schedule replaces only that switch’s time. The backend checks the latest records every ten seconds, even with all panels closed. No independent group timer remains. If another panel changed a selected switch, review the refreshed records and select the intended switches again.
+
 Guest Mode requires readable and writable Smart Bulb Mode and local protection controls. It records their previous values before attempting changes, pauses rules and disables those two options. Check each target. A failed change leaves the snapshot available and rules paused. Restore after reviewing reported values, or keep the current settings if you made a manual change. A dedicated triple, quadruple or quintuple gesture can toggle this mode while HA is online. Do not assign it until conventional switching is safe.
 
-Under **Individual switches**, choose **Enable indefinitely** or enter a time and choose **Enable with schedule**. Use **Change restoration time** to edit it. **Cancel schedule** keeps Guest Mode active indefinitely. **Restore now** restores the saved settings. Under **Manage multiple switches**, select devices and use the selected controls, or explicitly enable all eligible switches or restore all active ones. A shared time replaces the schedules in that selection while retaining original recovery values. Confirm the names before proceeding. Times use the Home Assistant timezone. Choose another time if a daylight-saving transition skips or repeats a local time.
+Under **Guest Mode — Individual Switches**, choose **Enable indefinitely** or enter a time and choose **Enable with a schedule**. Use **Change restoration time** to edit it. **Cancel schedule** keeps Guest Mode active indefinitely. **Restore now** restores the saved settings. Under **Guest Mode — Multiple Switches**, select devices and use the selected controls, or explicitly enable all eligible switches or restore all active ones. A shared time replaces the schedules in that selection while retaining original recovery values. Confirm the names before proceeding. Times use the Home Assistant timezone. Choose another time if a daylight-saving transition skips or repeats a local time.
 
 Home Assistant evaluates due records on discovery and every ten seconds while running. You may close every browser. An offline switch remains pending. A mismatch, interrupted write or partial failure requires review. No action can run while Home Assistant is offline. Home Assistant reconciles overdue schedules after startup when the required controls report. Check the result for each switch. If reported settings differ from the expected guest state, review manual changes before resuming. External automations remain active.
 
@@ -122,15 +138,15 @@ Hold the indicated paddle throughout the taps until the confirmation appears, th
 
 ### Panel troubleshooting
 
-Update in place from v0.3.0 or v0.4.0. Version 0.4.1 keeps storage format 4 and the upgrade backup for older configurations. No switch reconfiguration is required.
+Update in place from v0.3.0, v0.4.0 or v0.4.1. Version 0.5.0 keeps storage format 4 and the upgrade backup for older configurations. No switch reconfiguration is required.
 
 If the recovery screen appears, note the version and message and select **Reload panel**. If it persists, check **Settings → System → Logs** and the browser console for Flicker Fox. If Home Assistant cannot load the initial loader itself, the panel cannot display its own error. Check the network requests for both loader.js and panel.js. Keep credentials, device identifiers and full logs private.
 
-Check for 0.4.1 at the bottom after restarting and reloading the app. If scrolling fails, compare a fresh browser tab with the companion app. Record client version, zoom, pointer position, open dialogs and whether the sidebar itself scrolls. In browser developer tools check for a successful /flicker_fox_static/0.4.1/panel.js request.
+Check for 0.5.0 at the bottom after restarting and reloading the app. If scrolling fails, compare a fresh browser tab with the companion app. Record client version, zoom, pointer position, open dialogs and whether the sidebar itself scrolls. In browser developer tools check for a successful /flicker_fox_static/0.5.0/panel.js request.
 
 ## Physical acceptance checklist
 
-1. Confirm v0.4.1 and the header icon. Try scrolling near the edges, over expanded hardware settings and in a long search list on desktop and phone.
+1. Confirm v0.5.0 and the header icon. Try scrolling near the edges, over expanded hardware settings and in a long search list on desktop and phone.
 2. Select a known dimmable group in any-source mode. Compare HA readings near 1%, 5%, 10% and 50% with the display. Check a paddle hold, external adjustment and restoration. Compare upper-segment glow against Individual LED Testing.
 3. Rename an assigned custom animation and override one setting on one gesture. Verify the other assignment still uses Studio defaults.
 4. During a safe window on a suitable wired load, check a short scheduled Guest Mode session with all panels closed. Confirm physical settings and prior rule states afterward.

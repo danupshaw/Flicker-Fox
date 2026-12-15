@@ -2,7 +2,14 @@
 
 Smart Switch Management and Notification Center for Home Assistant.
 
-**Status (2026-12-14)** · v0.4.1 sidebar correction. Earlier records remain below.
+**Status (2026-12-15)** · v0.5.0 interface refinement. Earlier records remain below.
+
+## v0.5.0 acceptance
+
+- Use semantic surface, field, action, focus and selection colors for all future controls. Review every page across light and dark palettes. Keep the v0.4.1 scrolling viewport and independent error loader.
+- Button copies use existing assignment and notification structures, stable references and backend validation. No new portable schema. Linked animations stay shared. Profile previews support undo before saving.
+- The previous backend already stored one restoration time per switch. The missing protection was stale writes across sessions. Per-switch revisions now guard selected records under the same lock as the backend restoration scan. No separate group callbacks or historical schedule merge are needed. Existing records begin at revision zero and persist the counter on change. Guest recovery remains local to the physical installation.
+- Regression checks cover three simulated switches, concurrent schedule edits, restart recovery, target remapping, gesture copies, heading edits, preview cancellation, responsive layouts, wheel and simulated touch. Physical switch and Companion App checks remain open.
 
 ## v0.4.1 blank panel investigation
 

@@ -13,7 +13,7 @@ from homeassistant.helpers.storage import Store
 
 from .effects import BUILTINS
 from .engine import Engine
-from .protocol import BAR, LEDS, PIXEL
+from .protocol import BAR, LEDS, PIXEL, BUTTONS, GESTURES
 from .schema import (
     EMPTY,
     check,
@@ -27,7 +27,7 @@ from .schema import (
 )
 
 DOMAIN = "flicker_fox"
-URL = "/flicker_fox_static/0.4.1/panel.js"
+URL = "/flicker_fox_static/0.5.0/panel.js"
 SERVICES = ("play_animation", "stop_animation", "show_brightness_meter")
 
 
@@ -281,6 +281,9 @@ async def operation(e, p):
             config=e.cfg,
             revision=e.db["revision"],
             vacation=e.db["vacation"],
+            guest_versions=e.db.get("guest_versions", {}),
+            buttons=BUTTONS,
+            gestures=GESTURES,
             backups=len(e.db["backups"]),
             history=history(e.db),
             schedule=e.db.get("schedule", {}),
@@ -385,6 +388,14 @@ async def operation(e, p):
                 }
             archive(e.db, snapshot, "Physical settings reviewed")
             await e.store.async_save(e.db)
+        if op in ("vacation", "keep"):
+            versions = e.db.get("guest_versions", {})
+            expected = p.get("guest_versions", {})
+            check(len(set(p["keys"])) == len(p["keys"]), "Select each switch once")
+            check(
+                all(expected.get(k, 0) == versions.get(k, 0) for k in p["keys"]),
+                "Guest Mode changed elsewhere. Review the refreshed schedules and try again.",
+            )
         due = p.get("due")
         if p.get("local"):
             due = local_due(p["local"], e.hass.config.time_zone)
@@ -496,7 +507,7 @@ async def async_setup_entry(hass, entry):
     await panel_custom.async_register_panel(
         hass,
         "flicker-fox",
-        "flicker-fox-panel-v041",
+        "flicker-fox-panel-v050",
         sidebar_title="Flicker Fox",
         sidebar_icon="mdi:light-switch",
         module_url=URL.replace("panel.js", "loader.js"),

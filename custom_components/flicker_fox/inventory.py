@@ -217,6 +217,12 @@ class Hardware:
                 errors.append(f"{k} · {exc}")
         return errors
 
+    async def save_guest(self, key):
+        # Independent of the editable software revision. All writers hold the engine lock.
+        versions = self.db.setdefault("guest_versions", {})
+        versions[key] = versions.get(key, 0) + 1
+        await self.store.async_save(self.db)
+
     async def vacation(self, key, enable, accept=False, due=None):
         active = self.db["vacation"]
         d = self.describe(self.devices[key])
@@ -228,7 +234,7 @@ class Hardware:
                     "Review incomplete physical changes before scheduling",
                 )
                 schedules[key] = {"due": due, "state": "active"}
-                await self.store.async_save(self.db)
+                await self.save_guest(key)
                 return []
             self.db.setdefault("completed", {}).pop(key, None)
             snapshot = {}
@@ -251,11 +257,11 @@ class Hardware:
                 snapshot[k] = [it["value"], off]
             active[key] = snapshot
             self.db.setdefault("schedule", {})[key] = {"due": due, "state": "applying"}
-            await self.store.async_save(self.db)
+            await self.save_guest(key)
             self.cancel_device(key)
             errors = await self.hardware(key, {k: v[1] for k, v in snapshot.items()})
             self.db["schedule"][key]["state"] = "review" if errors else "active"
-            await self.store.async_save(self.db)
+            await self.save_guest(key)
             return errors
         check(key in active, "No saved state")
         restore = {}
@@ -268,13 +274,16 @@ class Hardware:
             if now != before:
                 restore[k] = before
         errors = [] if accept else await self.hardware(key, restore)
-        if not errors:
+        if errors:
+            self.db.setdefault("schedule", {}).setdefault(key, {})["state"] = "review"
+            await self.save_guest(key)
+        else:
             active.pop(key)
             self.db.setdefault("completed", {})[key] = dict(
                 at=time.time(), state="kept" if accept else "restored"
             )
             self.db.setdefault("schedule", {}).pop(key, None)
-            await self.store.async_save(self.db)
+            await self.save_guest(key)
         return errors
 
     async def reconcile(self):
@@ -283,7 +292,7 @@ class Hardware:
             for k, item in list(self.db.get("schedule", {}).items()):
                 if item.get("state") in ("applying", "restoring"):
                     item["state"] = "review"
-                    await self.store.async_save(self.db)
+                    await self.save_guest(k)
                 if (
                     item.get("state") != "active"
                     or not item.get("due")
@@ -309,17 +318,19 @@ class Hardware:
                     self.note(
                         "Guest Mode · changed externally. Review before restoring."
                     )
-                    await self.store.async_save(self.db)
+                    await self.save_guest(k)
+                    continue
+                if not saved or self.db["schedule"].get(k) is not item:
                     continue
                 item["state"] = "restoring"
-                await self.store.async_save(self.db)
+                await self.save_guest(k)
                 try:
                     errors = await self.vacation(k, False)
                 except Exception as exc:
                     errors = [str(exc)]
                 if errors:
                     item["state"] = "review"
-                    await self.store.async_save(self.db)
+                    await self.save_guest(k)
                 self.note(
                     "Guest restoration · "
                     + ("; ".join(errors) if errors else "verified")

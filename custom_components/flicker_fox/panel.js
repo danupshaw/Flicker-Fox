@@ -72,6 +72,23 @@ function themeTokens(value, hass) {
       "--success-color": dark ? "#75D78A" : "#287F43",
       "--warning-color": dark ? "#FFBD57" : "#996000",
       "--error-color": dark ? "#FF8580" : "#B93430",
+      "--ff-section": card,
+      "--ff-nested": section,
+      "--ff-field": dark
+        ? "color-mix(in srgb, " + page + " 86%, black)"
+        : "color-mix(in srgb, " + accent + " 6%, white)",
+      "--ff-outline": "color-mix(in srgb, " + text + " 53%, " + page + ")",
+      "--ff-border": "color-mix(in srgb, " + text + " 28%, " + page + ")",
+      "--ff-action": dark
+        ? accent
+        : "color-mix(in srgb, " + accent + " 79%, black)",
+      "--ff-secondary": "color-mix(in srgb, " + accent + " 13%, " + card + ")",
+      "--ff-hover": "color-mix(in srgb, " + accent + " 21%, " + card + ")",
+      "--ff-selected": dark
+        ? "color-mix(in srgb, " + accent + " 82%, white)"
+        : "color-mix(in srgb, " + accent + " 70%, black)",
+      "--ff-focus": dark ? accent : text,
+      "--ff-disabled": section,
       "--bb-palette-section": section,
       "--bb-palette-raised": card,
       "--bb-palette-line": line,
@@ -91,7 +108,7 @@ const views = [
   "Button Manager",
   "LED Manager",
   "Animation Studio",
-  "Notification Rules",
+  "LED Bar Automations & Notifications",
   "Profiles",
   "Hardware",
   "Guest Mode",
@@ -234,18 +251,29 @@ class FoxPanel extends HTMLElement {
       this.onReady();
       this.timer = setInterval(() => this.animate(), 110);
       this.refresh = setInterval(() => {
+        if (this.page === 7 && !this.busy && !this.root.activeElement) {
+          this.refreshGuest().catch(() =>
+            this.say("Guest status unavailable. Refresh before editing."),
+          );
+          return;
+        }
         if (
           !this.dirty &&
+          !this.buttonCopy &&
           !this.busy &&
           !this.root.activeElement &&
           [0, 1, 2, 4, 6, 7, 9].includes(this.page)
         )
-          this.load().catch(() => this.say("Refresh failed. Check Home Assistant logs and retry."));
+          this.load().catch(() =>
+            this.say("Refresh failed. Check Home Assistant logs and retry."),
+          );
       }, 30000);
     } catch (e) {
-      this.onLoadFailure(this.data
-        ? "The panel could not display the configuration."
-        : "Could not retrieve the configuration from Home Assistant.");
+      this.onLoadFailure(
+        this.data
+          ? "The panel could not display the configuration."
+          : "Could not retrieve the configuration from Home Assistant.",
+      );
     }
   }
   api(op, p = {}) {
@@ -258,6 +286,8 @@ class FoxPanel extends HTMLElement {
     const data = await this.api("get");
     if (this.dirty && this.data) return;
     this.bulk = this.bulk.filter((k) => data.devices[k]);
+    this.profileUndo = null;
+    this.buttonCopy = null;
     this.data = data;
     this.cfg = copy(data.config);
     if (!data.devices[this.key]) this.key = Object.keys(data.devices)[0];
@@ -318,6 +348,7 @@ class FoxPanel extends HTMLElement {
       confirmed: true,
       imported: !!this.imported,
     });
+    this.profileUndo = null;
     this.imported = false;
     this.dirty = false;
     delete this.h.connection.flickerFoxDraft;
@@ -477,10 +508,14 @@ class FoxPanel extends HTMLElement {
       (k ? "Missing · " + k : "Choose a resource")
     );
   }
-  browse(domain, org, select) {
+  browse(domain, org, select, choices = null) {
     const dialog = document.createElement("dialog");
     dialog.innerHTML =
       '<div class="row"><h2>Choose a target</h2><button>Cancel</button></div><label>Search<input type="search" placeholder="Name or entity ID"></label><label>Resource type<select><option value="">All relevant types</option></select></label><div class="results"></div>';
+    if (choices) {
+      dialog.querySelector("h2").textContent = "Choose a source button";
+      dialog.querySelector("input").placeholder = "Switch or button name";
+    }
     this.root.append(dialog);
     dialog.onclose = () => dialog.remove();
     dialog.querySelector("button").onclick = () => dialog.close();
@@ -495,25 +530,27 @@ class FoxPanel extends HTMLElement {
         if (v.domain === domain)
           for (const key of v.included || [])
             membership.set(key, (membership.get(key) || 0) + 1);
-    const items = entries.flatMap(([key, v]) => {
-      const type = v.group ? "Light group" : title(v.domain);
-      const direct = domain ? v.domain === domain : key.startsWith("e:");
-      if (
-        !direct &&
-        (!membership.has(key) ||
-          (v.domain === "device" && membership.get(key) === 1))
-      )
-        return [];
-      return [
-        {
-          key,
-          name: this.resource(key),
-          type,
-          detail: v.entity || key,
-          rank: direct ? 0 : 1,
-        },
-      ];
-    });
+    const items =
+      choices ||
+      entries.flatMap(([key, v]) => {
+        const type = v.group ? "Light group" : title(v.domain);
+        const direct = domain ? v.domain === domain : key.startsWith("e:");
+        if (
+          !direct &&
+          (!membership.has(key) ||
+            (v.domain === "device" && membership.get(key) === 1))
+        )
+          return [];
+        return [
+          {
+            key,
+            name: this.resource(key),
+            type,
+            detail: v.entity || key,
+            rank: direct ? 0 : 1,
+          },
+        ];
+      });
     items.sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
     for (const t of [...new Set(items.map((x) => x.type))])
       filter.add(new Option(t, t));
@@ -926,6 +963,325 @@ class FoxPanel extends HTMLElement {
       true,
     );
   }
+  get paddles() {
+    const names = {
+      up: "Upper paddle",
+      down: "Lower paddle",
+      config: "Favorites / config",
+    };
+    return Object.fromEntries(
+      (this.data.buttons || Object.keys(names)).map((k) => [
+        k,
+        names[k] || title(k),
+      ]),
+    );
+  }
+  copyButtonPanel() {
+    const dest = this.key,
+      button = this.physicalButton,
+      devices = this.data.devices;
+    const choose = () => {
+      const sources = [];
+      for (const [key, d] of Object.entries(devices)) {
+        const s = this.cfg.switches[key];
+        if (!s || s.model !== d.model) continue;
+        for (const [id, label] of Object.entries(this.paddles)) {
+          if (key === dest && button === id) continue;
+          const count = [
+            ...s.buttons,
+            ...s.rules.filter((r) => r.trigger === "button"),
+          ].filter((r) => r.button === id).length;
+          if (count)
+            sources.push({
+              name: d.name + " · " + label,
+              detail:
+                d.model + " · " + d.proto + " · " + count + " assignments",
+              type: label,
+              key: { key, id },
+              rank: key === dest ? 0 : 1,
+            });
+        }
+      }
+      if (!sources.length)
+        throw Error(
+          "Program another button on this or another discovered switch first.",
+        );
+      this.browse(
+        "",
+        false,
+        ({ key, id }) => {
+          this.buttonCopy = { dest, button, key, id, scope: "all", map: {} };
+          this.draw();
+        },
+        sources,
+      );
+    };
+    const start = this.btn("Copy button settings", choose);
+    const c = this.buttonCopy;
+    if (!c || c.dest !== dest || c.button !== button) return start;
+    const source = this.cfg.switches[c.key],
+      from = devices[c.key];
+    const close = this.btn("Cancel copy", () => {
+      this.buttonCopy = null;
+      this.draw();
+    });
+    if (!source || !from)
+      return start + "<p>Source unavailable. Select a new button.</p>" + close;
+    const rows = (s, b) =>
+      [...s.buttons, ...s.rules.filter((r) => r.trigger === "button")].filter(
+        (r) => r.button === b,
+      );
+    const available = Object.fromEntries(
+      rows(source, c.id).map((r) => [r.gesture, this.gestures[r.gesture]]),
+    );
+    if (!Object.hasOwn(available, c.gesture))
+      c.gesture = Object.keys(available)[0];
+    c.to ??= c.gesture;
+    const update = (k) => (v) => {
+      c[k] = v;
+      if (k === "gesture") c.to = v;
+      c.map = {};
+      this.draw();
+    };
+    const allGestures = c.scope === "all";
+    const incoming = rows(source, c.id).filter(
+      (r) => allGestures || r.gesture === c.gesture,
+    );
+    const replaced = rows(this.s, button).filter(
+      (r) => allGestures || r.gesture === c.to,
+    );
+    const label = this.d.name + " · " + this.paddles[button];
+    let html =
+      '<div class="card"><h3>Copy button settings</h3><p>Destination · ' +
+      esc(label) +
+      "</p><p>Source · " +
+      esc(from.name + " · " + this.paddles[c.id]) +
+      "</p>" +
+      this.btn("Change source", choose) +
+      this.input(
+        c,
+        "scope",
+        "Copy scope",
+        { all: "All gestures", one: "One gesture" },
+        "text",
+        { on: update("scope") },
+      );
+    if (!allGestures)
+      html +=
+        this.input(c, "gesture", "Source gesture", available, "text", {
+          on: update("gesture"),
+        }) +
+        this.input(c, "to", "Destination gesture", this.gestures, "text", {
+          on: update("to"),
+        });
+    const show = (r) =>
+      "<li>" +
+      esc(
+        [
+          this.gestures[r.gesture],
+          r.name,
+          r.enabled ? "Enabled" : "Paused",
+          ...(r.actions?.map((a) => a.name || this.describeAction(a)) || [
+            r.animation || r.response?.effect,
+          ]),
+          ...(r.conditions || []).map((x) => x.name || this.resource(x.source)),
+        ].join(" · "),
+      ) +
+      "</li>";
+    html +=
+      "<h3>Incoming assignments</h3><ul>" +
+      incoming.map(show).join("") +
+      "</ul><h3>Will replace</h3>" +
+      (replaced.length
+        ? "<ul>" + replaced.map(show).join("") + "</ul>"
+        : "<p>No existing assignments.</p>");
+    if (allGestures)
+      html +=
+        "<p>Unassigned source gestures will clear the matching destination gestures.</p>";
+    if (dest !== c.key && source.meter)
+      html +=
+        this.input(
+          c,
+          "meter",
+          "Also replace switch-wide brightness meter settings",
+          null,
+          "checkbox",
+          { on: update("meter") },
+        ) +
+        "<p>Applies to every paddle. External Home Assistant automations remain separate.</p>";
+    const bundle = { rows: copy(incoming) };
+    if (c.meter && source.meter) bundle.meter = copy(source.meter);
+    const refs = new Map();
+    // Only remap reference fields. A name or preset key may resemble an entity reference.
+    const visit = (obj, domain = "") => {
+      if (!obj || typeof obj !== "object") return;
+      for (const [k, v] of Object.entries(obj)) {
+        if (k === "source" && obj.trigger === "button") continue;
+        if (k === "targets" || k === "source") {
+          const role =
+            k === "source"
+              ? ""
+              : {
+                  scene: "scene",
+                  script: "script",
+                  automation: "automation",
+                  press: "button",
+                }[obj.kind] || "light";
+          const resolve = (id) => {
+            refs.set(id, role);
+            return c.map[id] || id;
+          };
+          obj[k] = Array.isArray(v) ? v.map(resolve) : resolve(v);
+        } else visit(v);
+      }
+    };
+    visit(bundle);
+    const errors = [],
+      warnings = new Set();
+    if (!incoming.length) errors.push("No assignments available.");
+    if (refs.size) html += "<h3>Review targets and conditions</h3>";
+    for (const [id, role] of refs) {
+      const r = this.data.resources[id],
+        current = c.map[id] || id;
+      if (!this.data.resources[current])
+        errors.push("Remap missing reference " + id);
+      html += this.picker(
+        c.map,
+        id,
+        (r?.name || id) + " · " + (r?.entity || r?.domain || "missing"),
+        role,
+        role === "light",
+        current,
+        true,
+      );
+    }
+    for (const row of bundle.rows) {
+      row.button = button;
+      if (!allGestures) row.gesture = c.to;
+      if (
+        !(this.data.gestures || Object.keys(this.gestures)).includes(
+          row.gesture,
+        )
+      )
+        errors.push("Unsupported gesture");
+      if (button === "config" && row.gesture === "double")
+        warnings.add("Firmware may clear notifications on this gesture.");
+      for (const a of row.actions || [row]) {
+        if (a.kind === "hold" && row.gesture !== "held")
+          errors.push("Continuous dimming requires Hold.");
+        if (
+          a.kind === "vacation" &&
+          (!this.eligible(dest) ||
+            !["triple", "quadruple", "quintuple"].includes(row.gesture))
+        )
+          errors.push(
+            "Guest Mode needs a compatible switch and a dedicated triple to quintuple tap.",
+          );
+        if (a.kind === "local")
+          warnings.add(
+            "Local behavior depends on the destination’s existing hardware settings.",
+          );
+        if (
+          a.nativeMove &&
+          !Object.values(devices).some(
+            (d) =>
+              d.proto === "mqtt" &&
+              Object.values(d.hw).some(
+                (x) => x.domain === "light" && x.ref === a.targets?.[0],
+              ),
+          )
+        )
+          errors.push(
+            "Choose a Zigbee2MQTT dimmer endpoint for onboard dimming.",
+          );
+        if (a.animation && !this.library[a.animation])
+          errors.push("Missing animation · " + a.animation);
+        if (a.group) {
+          const segments = source.groups[a.group];
+          if (!segments?.length)
+            errors.push("Missing source LED group · " + a.group);
+          else if (
+            JSON.stringify(this.s.groups[a.group]) !== JSON.stringify(segments)
+          ) {
+            warnings.add(
+              "Using individual LEDs " +
+                segments.join(", ") +
+                " for " +
+                a.group +
+                " to preserve its layout.",
+            );
+            a.leds = copy(segments);
+            delete a.group;
+          }
+        }
+        if ((a.response || a.animation) && !this.d.ready)
+          warnings.add(
+            "LED commands are currently unavailable. Check the adapter before testing.",
+          );
+      }
+    }
+    const preview = copy(this.s);
+    for (const k of ["buttons", "rules"]) {
+      preview[k] = preview[k].filter(
+        (r, i) => !replaced.includes(this.s[k][i]),
+      );
+      preview[k].push(
+        ...bundle.rows.filter((r) =>
+          k === "buttons" ? !!r.actions : !r.actions,
+        ),
+      );
+    }
+    if (bundle.meter) preview.meter = bundle.meter;
+    html += [...warnings, ...new Set(errors)]
+      .map((m) => '<p class="warn">' + esc(m) + "</p>")
+      .join("");
+    return (
+      html +
+      '<p>Copies are independent. Saved animations remain shared. Save activates the draft. No physical settings change.</p><div class="row">' +
+      close +
+      (errors.length
+        ? ""
+        : this.btn(
+            "Copy to draft",
+            async () => {
+              const revision = this.data.revision,
+                snapshot = JSON.stringify([this.cfg,c]);
+              if (
+                !confirm(
+                  "Copy to " +
+                    label +
+                    " and replace " +
+                    replaced.length +
+                    " existing assignments in the draft?",
+                )
+              )
+                return;
+              await this.api("validate", {
+                config: {
+                  ...this.cfg,
+                  switches: { ...this.cfg.switches, [dest]: preview },
+                },
+              });
+              if (
+                this.buttonCopy !== c ||
+                this.key !== dest ||
+                this.physicalButton !== button ||
+                this.data.revision !== revision ||
+                JSON.stringify([this.cfg,c]) !== snapshot
+              )
+                throw Error("Settings changed. Review the copy again.");
+              this.cfg.switches[dest] = preview;
+              this.buttonCopy = null;
+              this.tap = allGestures ? incoming[0].gesture : c.to;
+              this.mark();
+              this.draw();
+              this.say("Copied to draft. Save to activate.");
+            },
+            "primary",
+          )) +
+      "</div></div>"
+    );
+  }
   buttons() {
     this.physicalButton ??= "up";
     this.tap ??= "single";
@@ -945,11 +1301,7 @@ class FoxPanel extends HTMLElement {
       this,
       "physicalButton",
       "Physical button",
-      {
-        up: "Upper paddle",
-        down: "Lower paddle",
-        config: "Favorites / config",
-      },
+      this.paddles,
       "text",
       { on: set("physicalButton") },
     );
@@ -990,6 +1342,7 @@ class FoxPanel extends HTMLElement {
       );
     return (
       `<div class="card">${nav}<h3>Gesture</h3><div class="slots">${slots}</div><small>✓ Configured · changes stay in this draft as you switch gestures.</small>${button === "config" && gesture === "double" ? '<p class="warn">Firmware may clear notifications on this gesture.</p>' : ""}</div>` +
+      this.copyButtonPanel() +
       mapped
         .map(
           ([b, i]) =>
@@ -1015,7 +1368,7 @@ class FoxPanel extends HTMLElement {
         .map((r) =>
           this.section(
             "linked" + this.ci++,
-            "Linked notification · " + r.name,
+            this.notificationTitle(r, this.s.rules.indexOf(r)),
             (r.enabled ? "Active" : "Paused") +
               " · " +
               (this.library[r.animation]?.title ||
@@ -1194,7 +1547,8 @@ class FoxPanel extends HTMLElement {
         "reserve",
         "Reserved LEDs",
         s.reserved.join(", ") || "None",
-        this.dots(s.reserved) +
+        "<p>Reserve LED 7 for a door lock, then assign its status separately in LED Bar Automations &amp; Notifications. Routine brightness feedback can still use LEDs 1–6.</p><p>Reservations block temporary effects below priority 90, including animations, notifications and brightness feedback. They also apply within groups. Persistent indicators and requests at 90 or higher compete by priority. When an override ends, the current winning display returns.</p>" +
+          this.dots(s.reserved) +
           this.check(s, "global", "Receive broadcasts from other switches"),
         true,
       ) +
@@ -1585,11 +1939,36 @@ class FoxPanel extends HTMLElement {
     }
     return out;
   }
+  notificationTitle(r, i) {
+    const name = r.name?.trim();
+    return (
+      "Notification " +
+      (i + 1) +
+      (name && !/^Notification \d+$/.test(name) ? " — " + name : "")
+    );
+  }
   notification(r, i) {
     const list = this.s.rules;
     let leds = r.group ? this.s.groups[r.group] || [] : r.leds;
     let out =
-      this.input(r, "name", "Notification name") +
+      this.input(
+        { name: /^Notification \d+$/.test(r.name) ? "" : r.name },
+        "name",
+        "Notification name",
+        null,
+        "text",
+        {
+          on: (name) => {
+            r.name = name.trim() ? name : "Notification " + (i + 1);
+            this.mark();
+            const header = this.root.activeElement
+              ?.closest("details")
+              ?.querySelector("summary");
+            if (header)
+              header.firstChild.textContent = this.notificationTitle(r, i);
+          },
+        },
+      ) +
       this.check(r, "enabled", "Enabled") +
       "<h3>1 · When this happens</h3>" +
       this.input(r, "trigger", "Trigger", {
@@ -1650,6 +2029,9 @@ class FoxPanel extends HTMLElement {
           : r.response,
         leds,
       ) +
+      this.edit("Duplicate notification", () =>
+        list.splice(i + 1, 0, copy(r)),
+      ) +
       this.remove("Delete notification", r.name, () => list.splice(i, 1)) +
       "</div>"
     );
@@ -1662,7 +2044,7 @@ class FoxPanel extends HTMLElement {
         .map((r, i) =>
           this.section(
             "rule" + i,
-            r.name,
+            this.notificationTitle(r, i),
             (r.enabled ? "Active" : "Paused") +
               " · " +
               (r.source ? this.resource(r.source) : r.trigger) +
@@ -2485,6 +2867,32 @@ class FoxPanel extends HTMLElement {
         .join("")
     );
   }
+  async refreshGuest() {
+    const state = await this.api("get");
+    const changed =
+      JSON.stringify(this.data.guest_versions || {}) !==
+      JSON.stringify(state.guest_versions || {});
+    for (const n of [
+      "devices",
+      "completed",
+      "schedule",
+      "vacation",
+      "guest_versions",
+    ])
+      this.data[n] = state[n];
+    if (changed) {
+      this.guestKeys = [];
+      this.guestForms = {};
+      this.guest = { type: "manual" };
+    }
+    if (this.page === 7) {
+      this.draw();
+      if (changed)
+        this.say(
+          "Guest Mode changed. Review the current schedules before selecting switches.",
+        );
+    }
+  }
   async physical(op, keys, options, title) {
     if (this.dirty && op === "hardware") throw Error("Save changes first");
     if (!keys.length) throw Error("Select a device");
@@ -2497,11 +2905,28 @@ class FoxPanel extends HTMLElement {
       )
     )
       return;
-    const result = await this.api(op, { keys, confirmed: true, ...options });
+    let result;
+    try {
+      result = await this.api(op, {
+        keys,
+        confirmed: true,
+        guest_versions: this.data.guest_versions || {},
+        ...options,
+      });
+    } catch (err) {
+      if (op !== "hardware") await this.refreshGuest();
+      throw err;
+    }
+    if (op !== "hardware") {
+      this.guestKeys = [];
+      this.guestForms = {};
+      this.guest = { type: "manual" };
+    }
     if (this.dirty) {
       const state = await this.api("get");
       for (const k of [
         "devices",
+        "guest_versions",
         "completed",
         "schedule",
         "vacation",
@@ -2583,7 +3008,7 @@ class FoxPanel extends HTMLElement {
                   "Delete the recovery snapshot and resume rules",
                 ),
               )
-            : this.btn("Enable indefinitely", () => apply(), "primary")) +
+            : "") +
           (active && s?.due ? this.btn("Cancel schedule", () => apply()) : "") +
           "</div>" +
           this.input(
@@ -2594,14 +3019,17 @@ class FoxPanel extends HTMLElement {
             "datetime-local",
             { on: (v) => (draft.at = v) },
           ) +
+          '<div class="guest-actions">' +
+          (active ? "" : this.btn("Enable indefinitely", () => apply())) +
           this.btn(
-            active ? "Change restoration time" : "Enable with schedule",
+            active ? "Change restoration time" : "Enable with a schedule",
             () => {
               if (!draft.at)
                 throw Error("Choose a restoration time for " + d.name);
               return apply(draft.at);
             },
-          )) +
+          ) +
+          "</div>") +
       (active
         ? this.section(
             "recovery" + k,
@@ -2657,7 +3085,7 @@ class FoxPanel extends HTMLElement {
         return c
           ? "Completed · " + c.state + " " + when(c.at)
           : "Normal operation";
-      if (s?.state === "review")
+      if (["review", "applying", "restoring"].includes(s?.state))
         return "Review required · incomplete or changed";
       if (!s?.due) return "Guest · indefinite";
       return (
@@ -2683,7 +3111,7 @@ class FoxPanel extends HTMLElement {
         "vacation",
         ids,
         { enable: true, local },
-        "Enable or update Guest Mode · " + (local || "indefinite"),
+        "Replace the selected schedules · " + (local || "indefinite"),
       );
     };
     const restore = (ids) =>
@@ -2694,8 +3122,8 @@ class FoxPanel extends HTMLElement {
         "Restore saved physical operation",
       );
     return `<p>Guest Mode lets the paddle control its physically wired load. It disables Smart Bulb Mode and local protection and pauses Flicker Fox rules. Other automations continue. Times use ${esc(this.data.zone || "Home Assistant time")}.</p>
-    <div class="card"><h2>Manage multiple switches</h2><div class="row">${this.btn("Select all", () => choose(eligible))}${this.btn("Deselect all", () => choose([]))}</div>
-    ${eligible.map((k) => this.input({ checked: selected.includes(k) }, "checked", devices[k].name, null, "checkbox", { on: (v) => choose(v ? [...selected, k] : selected.filter((x) => x !== k)) })).join("")}
+    <div class="card"><h2>Guest Mode — Multiple Switches</h2><p>Choose switches to manage together. A new time or indefinite activation replaces the current schedule for each affected switch. Individual changes take precedence until you explicitly include that switch again.</p><div class="row">${this.btn("Select all", () => choose(eligible))}${this.btn("Deselect all", () => choose([]))}</div>
+    ${eligible.map((k) => this.input({ checked: selected.includes(k) }, "checked", devices[k].name + " · " + status(k), null, "checkbox", { on: (v) => choose(v ? [...selected, k] : selected.filter((x) => x !== k)) })).join("")}
     <p>${selected.length} selected · ${esc(selected.map((k) => devices[k].name).join(", "))}</p>
     ${this.input(
       this.guest,
@@ -2711,7 +3139,7 @@ class FoxPanel extends HTMLElement {
       },
     )}
     ${this.guest.type === "scheduled" ? this.input(this.guest, "at", "Shared restoration time", null, "datetime-local", { on: (v) => (this.guest.at = v) }) : ""}
-    <div class="row">${this.btn("Enable or update selected", () => enable(selected), "primary")}${this.btn("Restore selected", () => restore(selected))}${this.btn("Enable or update all eligible", () => enable(eligible))}${this.btn("Restore all active", () => restore(active))}</div></div><h2>Individual switches</h2>
+    <div class="row">${this.btn("Enable or update selected", () => enable(selected), "primary")}${this.btn("Restore selected", () => restore(selected))}${this.btn("Enable or update all eligible", () => enable(eligible))}${this.btn("Restore all active", () => restore(active))}</div></div><h2>Guest Mode — Individual Switches</h2><p>Review each switch’s current state and edit its restoration independently. Cancelling a schedule keeps Guest Mode active indefinitely.</p>
     <div class="grid">${keys.map((k) => this.guestCard(k, devices[k], status)).join("")}</div>
     ${Object.keys(this.data.vacation)
       .filter((k) => !devices[k])
@@ -2779,6 +3207,33 @@ class FoxPanel extends HTMLElement {
         .join("") || "<p>No external references.</p>"
     );
   }
+  profileBanner() {
+    const { keys, before, dirty } = this.profileUndo;
+    return (
+      '<div class="card"><strong>Unsaved profile preview · ' +
+      esc(keys.map((k) => this.data.devices[k]?.name || k).join(", ")) +
+      "</strong><p>Save to activate software. Hardware stays unchanged.</p>" +
+      this.btn("Discard profile preview", () => {
+        if (
+          !confirm(
+            "Discard this preview and subsequent edits to the previewed switches?",
+          )
+        )
+          return;
+        for (const k of keys)
+          if (before[k]) this.cfg.switches[k] = before[k];
+          else delete this.cfg.switches[k];
+        this.profileUndo = null;
+        this.dirty =
+          dirty ||
+          JSON.stringify(this.cfg) !== JSON.stringify(this.data.config);
+        if (this.dirty) this.cache();
+        else delete this.h.connection.flickerFoxDraft;
+        this.draw();
+      }) +
+      "</div>"
+    );
+  }
   profiles() {
     const profiles = this.cfg.profiles,
       devices = this.data.devices;
@@ -2823,9 +3278,9 @@ class FoxPanel extends HTMLElement {
       return `<div class="card"><strong>${esc(name)} → ${esc(targets.map((k) => devices[k].name).join(", ") || "Choose a compatible destination")}</strong><p>${esc(s.model)} · ${s.buttons.length} gestures · ${s.rules.length} notifications · ${Object.keys(s.groups).length} groups · ${keys.length - targets.length} incompatible</p>
  ${s.buttons.map((b) => "<p>" + esc(b.name + " · " + b.actions.map((a) => this.describeAction(a)).join(" / ")) + "</p>").join("")}
  ${s.rules.map((r) => "<p>" + esc(r.name + " · " + (this.library[r.animation]?.title || r.animation || r.response.effect)) + "</p>").join("")}
- ${this.mappingUI(s)}<p>Prepare a draft to review in the switch pages. Save activates software only. Physical settings have a separate confirmation.</p>
+ ${this.mappingUI(s)}<p>Preview replaces the selected switches in your unsaved draft. Review their pages before saving. Save activates software only. Physical settings require separate selection and confirmation.</p>
  ${this.btn(
-   "Prepare unsaved changes",
+   "Preview configuration changes",
    () => {
      if (!targets.length) throw Error("Select a matching model");
      if (
@@ -2836,6 +3291,13 @@ class FoxPanel extends HTMLElement {
        )
      )
        return;
+     if (this.profileUndo)
+       throw Error("Save or discard your current profile preview first.");
+     this.profileUndo = {
+       keys: targets,
+       before: copy(this.cfg.switches),
+       dirty: this.dirty,
+     };
      for (const k of targets) this.cfg.switches[k] = this.remap(s);
      this.mark();
      this.draw();
@@ -3042,7 +3504,7 @@ class FoxPanel extends HTMLElement {
             {
               format: "flicker-fox",
               schema: 4,
-              version: "0.4.1",
+              version: "0.5.0",
               data,
               resources,
               guestSchedules: Object.fromEntries(
@@ -3438,11 +3900,25 @@ dialog,.results{overflow-y:auto;overscroll-behavior:contain}
 @media(max-height:450px){header{position:static}}
 .tools button{box-shadow:0 2px 7px #12233819}
 @media(max-width:600px){.tools{border-radius:0}header .top{padding-top:max(10px,env(safe-area-inset-top))}}
-</style><div class="viewport" tabindex="0" role="region" aria-label="Flicker Fox controls"><header><div class="top"><button aria-label="Open Home Assistant menu" class="logo" data-click="${this.bind(() => this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true })))}"><img alt="" src="/flicker_fox_static/0.4.1/icon.png">Flicker Fox</button>${pick}${nav}</div></header><main>
+ :host{--line:var(--ff-border);--blue:var(--ff-action)}
+.card,details,dialog{background:var(--ff-section);border-color:var(--line)}
+:is(.card,details) :is(details,.card){background:var(--ff-nested);border:1px solid var(--line)}
+:is(.card,details) :is(.card,details) :is(.card,details){background:var(--ff-section)}
+:is(.card,details) :is(.card,details) :is(.card,details) :is(.card,details){background:var(--ff-nested)}
+input,select{background:var(--ff-field);border-color:var(--ff-outline)}
+input[type=checkbox]{accent-color:var(--ff-action)}
+button:not(.logo,.info,.primary,.on){background:var(--ff-secondary);border-color:var(--ff-outline)}
+button.primary:hover,button.on{background:var(--ff-selected);color:var(--page)}
+button:not(.logo,.info,.primary,.on):enabled:hover{background:var(--ff-hover)}
+:is(input,select,button,summary):focus-visible{outline:2px solid var(--ff-focus);outline-offset:2px}
+:is(button,input,select):disabled{color:var(--soft);background:var(--ff-disabled);cursor:not-allowed}
+summary{overflow-wrap:anywhere}
+.guest-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr));grid-auto-rows:1fr;gap:8px}
+</style><div class="viewport" tabindex="0" role="region" aria-label="Flicker Fox controls"><header><div class="top"><button aria-label="Open Home Assistant menu" class="logo" data-click="${this.bind(() => this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true })))}"><img alt="" src="/flicker_fox_static/0.5.0/icon.png">Flicker Fox</button>${pick}${nav}</div></header><main>
  ${d ? `<p class="${this.data.vacation[this.key] ? "warn" : d.online && d.ready ? "good" : "bad"}">● ${this.data.vacation[this.key] ? "Rules suspended" : !d.online ? "Unavailable" : !d.ready ? "LED commands unavailable · check adapter" : "Reporting"} · ${esc(d.model)}</p>` : ""}
  ${draft && !this.dirty && draft.revision === this.data.revision ? this.edit("Recover unsaved changes", () => (this.cfg = copy(draft.cfg))) : ""}
- <h1>${views[this.page]}${this.page === 0 ? this.info("Flicker Fox focuses on smart bulbs, programmable gestures and LED notifications. Conventional wired load controls are in Advanced Electrical Settings.") : ""}</h1>${content}
- <hr><div class="row"><small>Flicker Fox · 0.4.1</small>${this.btn(
+ <h1>${views[this.page]}${this.page === 0 ? this.info("Flicker Fox focuses on smart bulbs, programmable gestures and LED notifications. Conventional wired load controls are in Advanced Electrical Settings.") : ""}</h1>${this.profileUndo ? this.profileBanner() : ""}${content}
+ <hr><div class="row"><small>Flicker Fox · 0.5.0</small>${this.btn(
    this.dirty ? "Discard & reload" : "Refresh",
    async () => {
      if (this.dirty && !confirm("Discard pending changes?")) return;
@@ -3480,5 +3956,5 @@ dialog,.results{overflow-y:auto;overscroll-behavior:contain}
     this.animate();
   }
 }
-if (!customElements.get("flicker-fox-content-v041"))
-  customElements.define("flicker-fox-content-v041", FoxPanel);
+if (!customElements.get("flicker-fox-content-v050"))
+  customElements.define("flicker-fox-content-v050", FoxPanel);

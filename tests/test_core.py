@@ -250,6 +250,9 @@ class Pure(unittest.TestCase):
         b = (80, 2, False, {1: ("pulse", "#ffffff", 100)}, 3)
         self.assertEqual(compose([a, b], [1], 50)[1][2], 30)
         self.assertEqual(compose([a, b], [])[1][0], "pulse")
+        alert = (90, *b[1:])
+        self.assertEqual(compose([a, b, alert], [1])[1][0], "pulse")
+        self.assertEqual(compose([a, b], [1])[1][0], "solid")
 
     def test_reject_unknown(self):
         for data in [
@@ -489,8 +492,8 @@ class Core(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await async_setup_entry(self.h, None))
             runtime = self.h.data["flicker_fox"]
             paths = self.h.http.async_register_static_paths.call_args.args[0]
-            self.assertTrue(any(p.url_path.endswith("0.4.1/icon.png") for p in paths))
-            self.assertTrue(any(p.url_path.endswith("0.4.1/loader.js") for p in paths))
+            self.assertTrue(any(p.url_path.endswith("0.5.0/icon.png") for p in paths))
+            self.assertTrue(any(p.url_path.endswith("0.5.0/loader.js") for p in paths))
             self.assertTrue(self.h.data[DATA_PANELS]["flicker-fox"].require_admin)
             self.assertIn("flicker_fox/manage", self.h.data["websocket_api"])
             if not i:
@@ -1082,6 +1085,54 @@ class Core(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("schedule", self.e.cfg["profiles"]["Example"])
         self.assertEqual(self.e.group("d", dict(animation="dusk")), [1, 3])
 
+    async def test_guest_three_switches_stale_bulk_and_restart(self):
+        keys = ["d", "b", "c"]
+        for k in keys:
+            self.e.devices[k] = deepcopy(self.d)
+            for control in ("smartbulbmode", "localprotection"):
+                ref = "e:" + k + control
+                self.e.devices[k]["hw"][control] = dict(
+                    ref=ref, title=control, domain="select", writable=True
+                )
+                entity = "select." + k + control
+                self.e.resources[ref] = dict(entity=entity)
+                self.h.states.async_set(
+                    entity, "Disabled", dict(options=["Enabled", "Disabled"])
+                )
+        first = time.time() + 3600
+        base = dict(
+            op="vacation", enable=True, keys=keys, confirmed=True, revision=0, due=first
+        )
+        await operation(self.e, base)
+        stale = base | dict(guest_versions=dict(self.e.db["guest_versions"]))
+
+        async def change(due):
+            async with self.e.lock:
+                await operation(self.e, stale | dict(keys=["b"], due=due))
+
+        outcomes = await asyncio.gather(
+            change(first + 7200), change(None), return_exceptions=True
+        )
+        self.assertIsNone(outcomes[0])
+        self.assertIsInstance(outcomes[1], ValueError)
+        with self.assertRaisesRegex(ValueError, "changed elsewhere"):
+            await operation(self.e, stale)
+        restart = Engine(self.h, AsyncMock(), deepcopy(self.e.db))
+        restart.devices = self.e.devices
+        restart.resources = self.e.resources
+        with patch(
+            "custom_components.flicker_fox.inventory.time.time", return_value=first + 10
+        ):
+            await restart.reconcile()
+        self.assertEqual(set(restart.db["vacation"]), {"b"})
+        self.assertEqual(restart.db["schedule"]["b"]["due"], first + 7200)
+        await operation(
+            restart,
+            base | dict(guest_versions=dict(restart.db["guest_versions"]), due=None),
+        )
+        self.assertTrue(all(x["due"] is None for x in restart.db["schedule"].values()))
+        await restart.close()
+
     async def test_schedules_selected_only_and_reconnect(self):
         for k in ["smartbulbmode", "localprotection"]:
             self.d["hw"][k] = dict(
@@ -1103,10 +1154,24 @@ class Core(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(await operation(self.e, op), {"d": [], "other": []})
         snapshots = deepcopy(self.e.db["vacation"])
-        await operation(self.e, op | dict(keys=["d"], due=when + 3600))
+        await operation(
+            self.e,
+            op
+            | dict(
+                keys=["d"],
+                due=when + 3600,
+                guest_versions=dict(self.e.db["guest_versions"]),
+            ),
+        )
         self.assertEqual(self.e.db["schedule"]["other"]["due"], when)
         self.assertEqual(self.e.db["schedule"]["d"]["due"], when + 3600)
-        await operation(self.e, op | dict(keys=["d"], due=None))
+        await operation(
+            self.e,
+            op
+            | dict(
+                keys=["d"], due=None, guest_versions=dict(self.e.db["guest_versions"])
+            ),
+        )
         self.assertEqual(self.e.db["vacation"], snapshots)
         self.e.devices["other"]["online"] = False
         self.e.db["schedule"]["other"]["due"] = time.time() - 10
