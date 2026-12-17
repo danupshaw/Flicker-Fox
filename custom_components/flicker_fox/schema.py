@@ -5,6 +5,7 @@ import time
 import re
 from copy import deepcopy
 
+from .controls import CONTROLS
 from .effects import BUILTINS
 from .protocol import BAR, BUTTONS, GESTURES, LEDS, PIXEL, duration, hue
 
@@ -26,8 +27,16 @@ ACTIONS = [
     "stop",
     "press",
     "vacation",
+    "service",
 ]
 TRIGGERS = ["status", "change", "event", "button", "enter", "leave"]
+
+
+BUTTON_FIELDS = "name enabled button gesture conditions actions"
+CONDITION_FIELDS = "source state op name"
+ACTION_FIELDS = "kind targets fixed brightness color kelvin transition effect step interval animation group priority timeout aggregate name leds response feedback indicator rate overrides nativeMove onlyOn service parameters"
+RULE_FIELDS = "name enabled leds group trigger source state event button gesture conditions animation overrides response priority broadcast"
+METER_FIELDS = "mode targets indicator timeout aggregate color"
 
 
 def check(ok, msg="Invalid configuration"):
@@ -145,7 +154,7 @@ def condition(r):
     label(r["name"])
     check(type(r["enabled"]) is bool)
     for ci, c in enumerate(r.get("conditions", []), 1):
-        fields(c, "source state op name")
+        fields(c, CONDITION_FIELDS)
         if c.get("name"):
             label(c["name"])
         try:
@@ -156,10 +165,34 @@ def condition(r):
         check(c["op"] in ("is", "is not", "above", "below"))
 
 
+def service_action(a):
+    name = a.get("service")
+    check(
+        isinstance(name, str) and name in CONTROLS,
+        "Choose a supported Home Assistant action",
+    )
+    spec = CONTROLS[name]["parameters"]
+    parameters = a.get("parameters", {})
+    check(
+        isinstance(parameters, dict) and parameters.keys() == spec.keys(),
+        "Provide the action’s supported parameters",
+    )
+    for key, (kind, *limits) in spec.items():
+        value = parameters[key]
+        if kind == "option":
+            label(value)
+        elif kind == "boolean":
+            check(type(value) is bool, f"{key} must be true or false")
+        else:
+            bound(value, *limits)
+            if kind == "integer":
+                check(type(value) is int, f"{key} must be an integer")
+
+
 def switch(s, library):
     fields(s, "buttons rules groups reserved global model hardware echo meter")
     m = s.get("meter", {})
-    fields(m, "mode targets indicator timeout aggregate color")
+    fields(m, METER_FIELDS)
     check(m.get("mode", "button") in ("any", "button", "off", "automation"))
     ids(m.get("targets", []))
     check(
@@ -193,7 +226,7 @@ def switch(s, library):
         check(v and k != "Bar")
     seen = set()
     for b in s.get("buttons", []):
-        fields(b, "name enabled button gesture conditions actions")
+        fields(b, BUTTON_FIELDS)
         button(b)
         condition(b)
         if b["enabled"]:
@@ -204,7 +237,7 @@ def switch(s, library):
         for ai, a in enumerate(b["actions"], 1):
             fields(
                 a,
-                "kind targets fixed brightness color kelvin transition effect step interval animation group priority timeout aggregate name leds response feedback indicator rate overrides nativeMove",
+                ACTION_FIELDS,
             )
             if a.get("name"):
                 label(a["name"])
@@ -223,6 +256,14 @@ def switch(s, library):
             bound(a.get("indicator", 80), 0, 100)
             check(type(a.get("feedback", True)) is bool)
             check(k in ACTIONS)
+            if k == "service":
+                service_action(a)
+            if "onlyOn" in a:
+                check(k in ("step", "hold") and type(a["onlyOn"]) is bool)
+                check(
+                    not (a["onlyOn"] and a.get("nativeMove")),
+                    "Onboard dimming cannot filter off lights",
+                )
             check(type(a.get("fixed", False)) is bool)
             check(a.get("step", 1) != 0, "Step cannot be zero")
             try:
@@ -265,7 +306,7 @@ def switch(s, library):
     for r in s.get("rules", []):
         fields(
             r,
-            "name enabled leds group trigger source state event button gesture conditions animation overrides response priority broadcast",
+            RULE_FIELDS,
         )
         condition(r)
         pixels(r["leds"])
@@ -397,3 +438,84 @@ def revision(current, new, reason="Configuration saved"):
     db = current | {"config": validate(new), "revision": current["revision"] + 1}
     archive(db, current["config"], reason)
     return db
+
+
+def exchange_contract():
+    """Contract delivered to the prompt generator from the backend validator."""
+    return dict(
+        schema=1,
+        format="flicker-fox-automation",
+        actions=ACTIONS,
+        permitted_fields=dict(
+            assignment=BUTTON_FIELDS.split(),
+            condition=CONDITION_FIELDS.split(),
+            action=ACTION_FIELDS.split(),
+            rule=RULE_FIELDS.split(),
+            meter=METER_FIELDS.split(),
+        ),
+        controls=CONTROLS,
+        buttons=BUTTONS,
+        gestures=GESTURES,
+        triggers=TRIGGERS,
+        condition_operators=["is", "is not", "above", "below"],
+        led_effects=BAR[:-1],
+        individual_effects=PIXEL[:-1],
+        reference_prefixes=["e:", "device:", "area:", "floor:", "label:"],
+        envelope_fields=[
+            "format",
+            "schema",
+            "model",
+            "buttons",
+            "rules",
+            "groups",
+            "animations",
+            "references",
+            "meter",
+        ],
+    )
+
+
+def validate_exchange(data, model, library):
+    fields(data, "format schema model buttons rules groups animations references meter")
+    check(
+        data.get("format") == "flicker-fox-automation"
+        and type(data.get("schema")) is int
+        and data["schema"] == 1,
+        "Expected Flicker Fox automation schema version 1",
+    )
+    check(
+        data.get("model") in (None, model),
+        "Automation requires a different switch model",
+    )
+    check(
+        len(json.dumps(data, allow_nan=False)) < 750000, "Automation file is too large"
+    )
+    check(
+        isinstance(data.get("references", {}), dict), "Invalid reference descriptions"
+    )
+    for key, reference in data.get("references", {}).items():
+        ids([key])
+        fields(reference, "name domain")
+        label(reference["name"])
+        label(reference["domain"])
+    source = dict(model=model, reserved=[], global_=False)
+    source["global"] = source.pop("global_")
+    source.update(
+        buttons=data.get("buttons", []),
+        rules=data.get("rules", []),
+        groups=data.get("groups", {}),
+    )
+    if "meter" in data:
+        source["meter"] = data["meter"]
+    validate(
+        EMPTY
+        | {
+            "switches": {"import": source},
+            "animations": library | data.get("animations", {}),
+        }
+    )
+    check(
+        bool(source["buttons"] or source["rules"]),
+        "Include at least one assignment or notification",
+    )
+    return deepcopy(data)

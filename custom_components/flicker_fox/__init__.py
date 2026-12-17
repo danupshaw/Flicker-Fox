@@ -11,11 +11,14 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import service
 from homeassistant.helpers.storage import Store
 
+from .controls import CONTROLS
 from .effects import BUILTINS
 from .engine import Engine
 from .protocol import BAR, LEDS, PIXEL, BUTTONS, GESTURES
 from .schema import (
     EMPTY,
+    exchange_contract,
+    validate_exchange,
     check,
     effect,
     pixels,
@@ -27,7 +30,7 @@ from .schema import (
 )
 
 DOMAIN = "flicker_fox"
-URL = "/flicker_fox_static/0.5.0/panel.js"
+URL = "/flicker_fox_static/0.6.0/panel.js"
 SERVICES = ("play_animation", "stop_animation", "show_brightness_meter")
 
 
@@ -276,12 +279,20 @@ def local_due(value, zone):
 
 async def operation(e, p):
     op = p["op"]
+    if op == "display":
+        return e.display_snapshot(p.get("key"))
     if op == "get":
         return dict(
             config=e.cfg,
             revision=e.db["revision"],
             vacation=e.db["vacation"],
             guest_versions=e.db.get("guest_versions", {}),
+            exchange=exchange_contract(),
+            controls={
+                k: v
+                for k, v in CONTROLS.items()
+                if e.hass.services.has_service(*k.split("."))
+            },
             buttons=BUTTONS,
             gestures=GESTURES,
             backups=len(e.db["backups"]),
@@ -358,6 +369,10 @@ async def operation(e, p):
         e.checkpoint()
         e.wire()
         return {"revision": db["revision"]}
+    if op == "validate_exchange":
+        device = e.devices.get(p.get("key"))
+        check(device, "Select a discovered switch before importing")
+        return validate_exchange(p["document"], device["model"], e.cfg["animations"])
     if op == "validate":
         validate(p["config"])
         return True
@@ -507,7 +522,7 @@ async def async_setup_entry(hass, entry):
     await panel_custom.async_register_panel(
         hass,
         "flicker-fox",
-        "flicker-fox-panel-v050",
+        "flicker-fox-panel-v060",
         sidebar_title="Flicker Fox",
         sidebar_icon="mdi:light-switch",
         module_url=URL.replace("panel.js", "loader.js"),

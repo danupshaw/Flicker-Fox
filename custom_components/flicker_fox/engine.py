@@ -1,6 +1,7 @@
 """Local rule execution. No frontend connection is required."""
 
 import asyncio
+import colorsys
 import json
 import time
 from collections import deque
@@ -10,6 +11,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.core import callback
 from homeassistant.util import dt as dt_util
 
+from .controls import CONTROLS, compatible
 from .effects import BUILTINS, CLEAR, compose, frame, intensity, meter, pending, rgb
 from .inventory import Hardware, scan
 from .protocol import LEDS, Dedup, command, event
@@ -439,6 +441,88 @@ class Engine(Hardware):
             add(s, set())
         return list(bulbs.values())
 
+    def on_bulbs(self, refs):
+        """Expand known groups. Unknown membership cannot safely receive a step."""
+        eligible = {}
+        by_entity = {v.get("entity"): v for v in self.resources.values()}
+
+        def add(state, seen):
+            if not state or state.domain != "light" or state.entity_id in seen:
+                return
+            members = state.attributes.get("entity_id")
+            if isinstance(members, (tuple, list)) and members:
+                for member in members:
+                    add(self.hass.states.get(member), seen | {state.entity_id})
+            elif (
+                not by_entity.get(state.entity_id, {}).get("group")
+                and not state.attributes.get("is_hue_group")
+                and state.state == "on"
+                and set(state.attributes.get("supported_color_modes") or [])
+                - {"onoff", "unknown"}
+            ):
+                eligible[state.entity_id] = state
+
+        for state in self.targets(refs):
+            add(state, set())
+        return list(eligible.values())
+
+    async def basic_control(self, key, action):
+        """Preserve existing light toggles while allowing mixed-domain power actions."""
+        kind = action["kind"]
+        name = {"on": "turn_on", "off": "turn_off", "toggle": "toggle"}[kind]
+        refs = action["targets"]
+        batches = {}
+        for service, spec in CONTROLS.items():
+            domain = spec["domain"]
+            if domain == "light" or not service.endswith("." + name):
+                continue
+            states = self.targets(refs, domain)
+            if states:
+                if not self.hass.services.has_service(domain, name) or not all(
+                    compatible(state, spec, {}) for state in states
+                ):
+                    raise ValueError(
+                        "Power action unsupported on one or more selected targets"
+                    )
+                batches[domain] = [state.entity_id for state in states]
+        light_refs = [ref for ref in refs if self.targets([ref])]
+        for ref in refs:
+            if ref not in light_refs and not any(
+                self.targets([ref], domain) for domain in batches
+            ):
+                raise ValueError(
+                    "A selected target is unavailable or does not support this power action"
+                )
+        if light_refs:
+            await self.lights(key, action | {"targets": light_refs})
+        for domain, entity_ids in batches.items():
+            if self.enabled(key):
+                await self.hass.services.async_call(
+                    domain, name, {"entity_id": entity_ids}, blocking=True
+                )
+
+    async def control(self, a):
+        name = a["service"]
+        domain, service = name.split(".")
+        parameters = a.get("parameters", {})
+        spec = CONTROLS[name]
+        selected = self.targets(a["targets"], domain)
+        # Do not silently run a partial action when a selected reference is incompatible.
+        if not selected or any(not self.targets([r], domain) for r in a["targets"]):
+            raise ValueError("Home Assistant action has missing or unavailable targets")
+        if not all(compatible(state, spec, parameters) for state in selected):
+            raise ValueError(
+                "Home Assistant action or parameters are incompatible with its targets"
+            )
+        if not self.hass.services.has_service(domain, service):
+            raise ValueError("Home Assistant action is no longer registered")
+        await self.hass.services.async_call(
+            domain,
+            service,
+            {"entity_id": [s.entity_id for s in selected], **parameters},
+            blocking=True,
+        )
+
     def report_meter(self, k, a, native=False):
         current = self.meters.get(k)
         if current and current["busy"]:
@@ -476,13 +560,17 @@ class Engine(Hardware):
         if settings.get("mode") == "off" or not a.get("feedback", True):
             self.meters.pop(k, None)
             return None
-        states = self.bulbs(a["targets"])
+        only_on = a.get("onlyOn", False)
+        states = (self.on_bulbs if only_on else self.bulbs)(a["targets"])
+        if only_on and not states:
+            return None
         agg = a.get("aggregate", "mean")
         pct = intensity(states, agg)
         linger = a.get("timeout", 3)
         m = self.meters[k] = dict(
             targets=a["targets"],
             aggregate=agg,
+            only_on=only_on,
             level=a.get("indicator", 80),
             color=(a if native else settings).get("color", "#ffffff"),
             priority=a.get("priority", self.cfg["settings"].get("feedback", 70)),
@@ -507,7 +595,10 @@ class Engine(Hardware):
         return m
 
     async def lights(self, k, a, progress=None):
-        states = self.targets(a["targets"])
+        only_on = a.get("onlyOn", False)
+        states = (self.on_bulbs if only_on else self.targets)(a["targets"])
+        if only_on and not states:
+            return
         check(states, "No available lights")
         kind = a["kind"]
         off = kind == "off" or (
@@ -527,6 +618,11 @@ class Engine(Hardware):
         for s in states:
             if not self.enabled(k):
                 return
+            if only_on and (
+                not (current := self.hass.states.get(s.entity_id))
+                or current.state != "on"
+            ):
+                continue
             attrs = s.attributes
             modes = set(attrs.get("supported_color_modes") or []) - {"onoff", "unknown"}
             args = {"entity_id": s.entity_id}
@@ -618,7 +714,9 @@ class Engine(Hardware):
             kind = a["kind"]
             if not self.enabled(k):
                 return
-            if kind in ("scene", "automation", "script", "press"):
+            if kind == "service":
+                await self.control(a)
+            elif kind in ("scene", "automation", "script", "press"):
                 domain = "button" if kind == "press" else kind
                 ids = [s.entity_id for s in self.targets(a["targets"], domain)]
                 check(ids, "No available targets")
@@ -649,6 +747,15 @@ class Engine(Hardware):
             elif kind == "stop":
                 self.stop(k, a.get("group"))
 
+            elif (
+                kind in ("on", "off", "toggle")
+                and not a.get("fixed")
+                and any(
+                    self.resources.get(ref, {}).get("domain") != "light"
+                    for ref in a["targets"]
+                )
+            ):
+                await self.basic_control(k, a)
             elif kind == "hold":
                 hold.append(a)
             else:
@@ -770,6 +877,78 @@ class Engine(Hardware):
             )
         return frame(a, t, indices, colors)
 
+    def display_snapshot(self, k):
+        """Preview available readback and successful dispatches without radio polling."""
+        if k not in self.devices or not self.devices[k]["online"]:
+            return []
+        now = time.monotonic()
+        device = self.devices[k]
+        effects = [
+            {
+                "index": i,
+                "effect": value[0],
+                "color": value[1],
+                "level": value[2],
+                "remaining": max(0, round(end - now, 2))
+                if end != float("inf")
+                else None,
+                "source": "commanded",
+            }
+            for i, (value, end) in self.sent.get(k, {}).items()
+            if value and end > now
+        ]
+        # On Blue Zigbee2MQTT, these are reported firmware defaults, not pixel readback.
+        if device["proto"] != "mqtt" or not device["model"].startswith("VZM"):
+            return effects
+        outputs = [
+            self.value(row["ref"])
+            for row in device["hw"].values()
+            if row["domain"] == "light"
+        ]
+        states = {s.state for s in outputs if s and s.state in ("on", "off")}
+        if len(states) != 1:
+            return effects
+        state = states.pop()
+
+        def numeric(name):
+            row = device["hw"].get(name + "when" + state)
+            if row and (value := self.value(row["ref"])):
+                try:
+                    return int(value.state)
+                except ValueError:
+                    pass
+            return None
+
+        base_color, base_level = numeric("ledcolor"), numeric("ledintensity")
+        for index in LEDS:
+            if any(x["index"] in (0, index) for x in effects):
+                continue
+            color, level = (
+                numeric(f"defaultled{index}color"),
+                numeric(f"defaultled{index}intensity"),
+            )
+            color = base_color if color in (None, 255) else color
+            level = base_level if level in (None, 101) else level
+            if (
+                color is None
+                or level is None
+                or not 0 <= color <= 255
+                or not 0 <= level <= 100
+            ):
+                continue
+            rgb = colorsys.hsv_to_rgb(color / 255, 1, 1) if color != 255 else (1, 1, 1)
+            effects.append(
+                dict(
+                    index=index,
+                    effect="solid",
+                    color="#%02x%02x%02x" % tuple(round(c * 255) for c in rgb),
+                    level=level,
+                    remaining=None,
+                    source="reported_defaults",
+                )
+            )
+        return effects
+
     def desired(self, k, now, hour):
         if not self.enabled(k):
             return {}
@@ -781,7 +960,11 @@ class Engine(Hardware):
             if not m["busy"] and now >= m["until"]:
                 self.meters.pop(k, None)
             else:
-                pct = intensity(self.bulbs(m["targets"]), m["aggregate"])
+                states = (self.on_bulbs if m.get("only_on") else self.bulbs)(
+                    m["targets"]
+                )
+                m["members"] = {s.entity_id for s in states}
+                pct = intensity(states, m["aggregate"])
                 if pct != m["last"]:
                     m["last"] = pct
                     m["until"] = now + m["linger"]

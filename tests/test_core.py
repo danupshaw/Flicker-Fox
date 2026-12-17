@@ -307,6 +307,158 @@ class Core(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.e.close()
 
+    async def test_universal_controls_and_refusals(self):
+        from custom_components.flicker_fox.schema import service_action
+
+        examples = [
+            ("light.turn_on", {}, 0),
+            ("switch.toggle", {}, 0),
+            ("fan.set_percentage", {"percentage": 42}, 1),
+            ("media_player.volume_set", {"volume_level": 0.4}, 4),
+            ("cover.set_cover_position", {"position": 30}, 4),
+            ("climate.set_temperature", {"temperature": 21}, 1),
+            ("script.turn_on", {}, 0),
+            ("scene.turn_on", {}, 0),
+            ("button.press", {}, 0),
+            ("select.select_option", {"option": "eco"}, 0),
+            ("lock.lock", {}, 0),
+        ]
+        actions = []
+        for i, (service, params, feature) in enumerate(examples):
+            domain, name = service.split(".")
+            eid, ref = domain + ".demo", f"e:device{i}"
+            self.h.states.async_set(
+                eid, "on", dict(supported_features=feature, options=["eco"])
+            )
+
+            async def capture(call):
+                self.calls.append((call.domain, dict(call.data)))
+
+            self.h.services.async_register(domain, name, capture)
+            self.e.resources[ref] = dict(entity=eid, domain=domain)
+            action = dict(
+                kind="service", service=service, parameters=params, targets=[ref]
+            )
+            service_action(action)
+            actions.append(action)
+        await self.e.execute("d", dict(name="Mixed action", actions=actions))
+        self.assertEqual(len(self.calls), len(examples))
+        fan = actions[2]
+        self.h.states.async_set("fan.demo", "on", dict(supported_features=0))
+        with self.assertRaisesRegex(ValueError, "incompatible"):
+            await self.e.control(fan)
+        self.h.states.async_set("fan.demo", "unavailable")
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            await self.e.control(fan)
+        self.h.states.async_set("sensor.measurement", "on")
+        self.e.resources["e:read"] = dict(entity="sensor.measurement", domain="sensor")
+        with self.assertRaises(ValueError):
+            await self.e.control(fan | {"targets": ["e:read"]})
+        for bad in [
+            fan | {"parameters": {"percentage": 101}},
+            fan | {"service": "shell_command.run"},
+            fan | {"parameters": {"entity_id": "fan.other"}},
+        ]:
+            with self.assertRaises(ValueError):
+                service_action(bad)
+        self.assertEqual(len(self.calls), len(examples))
+
+    async def test_adjust_only_on_group_overlap(self):
+        levels = {"a": "on", "b": "off", "c": "on", "d": "off"}
+        for name, state in levels.items():
+            entity = f"light.{name}"
+            self.h.states.async_set(
+                entity,
+                state,
+                dict(brightness=127, supported_color_modes=["brightness"]),
+            )
+            self.e.resources[f"e:{name}"] = dict(entity=entity, domain="light")
+        for name, members in [
+            ("mixed", ["light.a", "light.b"]),
+            ("overlap", ["light.a", "light.c"]),
+            ("off", ["light.b", "light.d"]),
+            ("opaque", []),
+        ]:
+            entity = f"light.{name}"
+            self.h.states.async_set(
+                entity,
+                "off" if name == "off" else "on",
+                dict(
+                    entity_id=members,
+                    is_hue_group=True,
+                    supported_color_modes=["brightness"],
+                ),
+            )
+            self.e.resources[f"e:{name}"] = dict(
+                entity=entity, domain="light", group=True
+            )
+        for kind in ("step", "hold"):
+            for step in (-5, 5):
+                self.calls.clear()
+                a = dict(
+                    kind=kind,
+                    onlyOn=True,
+                    step=step,
+                    targets=["e:mixed", "e:overlap", "e:a", "e:off", "e:opaque"],
+                )
+                m = self.e.begin_meter("d", a, kind == "hold")
+                self.assertEqual(m["members"], {"light.a", "light.c"})
+                await self.e.lights("d", a, m)
+                self.assertEqual(
+                    [c["entity_id"] for c in self.calls], ["light.a", "light.c"]
+                )
+        self.h.states.async_set(
+            "light.a", "off", dict(supported_color_modes=["brightness"])
+        )
+        self.calls.clear()
+        await self.e.lights("d", a, m)
+        self.assertEqual([c["entity_id"] for c in self.calls], ["light.c"])
+        self.h.states.async_set(
+            "light.c", "off", dict(supported_color_modes=["brightness"])
+        )
+        self.calls.clear()
+        await self.e.lights("d", a, m)
+        self.assertFalse(self.calls)
+        self.assertIsNone(self.e.begin_meter("d", a))
+        await self.e.lights("d", a | dict(onlyOn=False, targets=["e:b"]))
+        self.assertEqual(self.calls[-1]["entity_id"], "light.b")
+
+    async def test_exchange_and_display_are_read_only(self):
+        from custom_components.flicker_fox.schema import validate_exchange
+
+        document = dict(
+            format="flicker-fox-automation",
+            schema=1,
+            model="VZM30-SN",
+            buttons=[
+                dict(
+                    name="Demo",
+                    button="up",
+                    gesture="single",
+                    enabled=False,
+                    actions=[
+                        dict(kind="step", step=10, onlyOn=True, targets=["e:example"])
+                    ],
+                )
+            ],
+            references={"e:example": {"name": "Lamp", "domain": "light"}},
+        )
+        self.assertEqual(validate_exchange(document, self.d["model"], {}), document)
+        with self.assertRaises(ValueError):
+            validate_exchange(document | dict(schema=5), self.d["model"], {})
+        with self.assertRaises(ValueError):
+            validate_exchange(document, "VZW31-SN", {})
+        for field in ("token", "yaml", "shell"):
+            with self.assertRaises(ValueError):
+                validate_exchange(document | {field: "invalid"}, self.d["model"], {})
+        self.e.sent["d"] = {
+            0: (None, 0),
+            1: (("solid", "#ff0000", 40), time.monotonic() + 30),
+        }
+        display = await operation(self.e, dict(op="display", key="d"))
+        self.assertEqual(display[0]["level"], 40)
+        self.assertFalse(self.calls)
+
     async def test_native(self):
         register(self.e)
         await self.h.services.async_call(
@@ -492,8 +644,8 @@ class Core(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await async_setup_entry(self.h, None))
             runtime = self.h.data["flicker_fox"]
             paths = self.h.http.async_register_static_paths.call_args.args[0]
-            self.assertTrue(any(p.url_path.endswith("0.5.0/icon.png") for p in paths))
-            self.assertTrue(any(p.url_path.endswith("0.5.0/loader.js") for p in paths))
+            self.assertTrue(any(p.url_path.endswith("0.6.0/icon.png") for p in paths))
+            self.assertTrue(any(p.url_path.endswith("0.6.0/loader.js") for p in paths))
             self.assertTrue(self.h.data[DATA_PANELS]["flicker-fox"].require_admin)
             self.assertIn("flicker_fox/manage", self.h.data["websocket_api"])
             if not i:

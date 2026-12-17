@@ -90,7 +90,14 @@ def scan(hass):
             registry=entry.id,
             group=entry.domain == "light"
             and (
-                entry.platform == "group" or bool(st and st.attributes.get("entity_id"))
+                entry.platform == "group"
+                or bool(
+                    st
+                    and (
+                        st.attributes.get("entity_id")
+                        or st.attributes.get("is_hue_group")
+                    )
+                )
             ),
         )
         d = by_id.get(entry.device_id)

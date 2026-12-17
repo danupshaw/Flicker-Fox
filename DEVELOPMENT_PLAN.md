@@ -2,7 +2,15 @@
 
 Smart Switch Management and Notification Center for Home Assistant.
 
-**Status (2026-12-15)** · v0.5.0 interface refinement. Earlier records remain below.
+**Status (2026-12-17)** · v0.6.0.
+
+## v0.6.0 implementation and acceptance
+
+Reviewed the shared standards at 1.2.0 (d2a3f15731791c725a9f1c1d078af0e43a4b930a) and applied the approved 1.3.0 update (096aece1b739c39e9ff72a687881890bffcd1177). The v0.5.0 published ZIP matches its tag. The two intervening commits add project governance.
+
+Storage remains format 4. `onlyOn` is opt-in for legacy assignments and enabled for new step/hold drafts. The automation interchange is versioned independently. Its validator uses the same rule schemas. Imported definitions add disabled rules and resolve conflicts without replacing existing definitions. Standard save backs up the current configuration.
+
+Home Assistant actions use an explicit typed catalog filtered against registered services and state capabilities. No arbitrary code or service data is accepted. Physical previews use commanded effects and documented defaults when available. Full live pixel telemetry, exact firmware frames, native support for every action and physical Companion App acceptance remain limited.
 
 ## v0.5.0 acceptance
 

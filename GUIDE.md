@@ -1,4 +1,4 @@
-# Flicker Fox 0.5.0 · setup and recovery
+# Flicker Fox 0.6.0 · setup and recovery
 
 Follow the [installation steps](README.md#installation) first. The integration uses the existing Home Assistant connection to each switch. It does not replace firmware, pair devices or change wiring parameters during discovery.
 
@@ -33,6 +33,24 @@ In **Button Manager**, choose the physical button and gesture. A check marks a c
 - Save to activate. **Test saved rule** really runs the actions. Disable rules while editing conflicting assignments. **Settings & Diagnostics** lists recent events and failures in memory.
 
 Upper, lower and favorites support single through five taps, held and release where reported. Firmware can intercept gestures. A zero delay may suppress multi-tap. A double configuration tap may dismiss notifications. Avoid assigning setup combinations and never use long configuration holds for testing.
+
+## Device actions, selection and previews
+
+Select a paddle or Favorites in the illustration or dropdown. The nearby LED strip simulates the selected gesture, including conditions represented as a preview. Use **Test saved gesture** for actual execution. Overview refreshes its LED depiction from Home Assistant's known commands and available default parameters. Treat it as an estimate. An externally originated display with no feedback can remain unknown.
+
+Search for several targets, then select **OK**. The selection stays visible across filters. **Cancel** keeps your previous targets. A device with several controls is best targeted through the intended entity. For general on, off or toggle commands, Lights is the initial filter. Change the filter to see other supported entities. Use **Home Assistant device action** for speed, position, playback, volume, temperature, operating mode or other actions registered in the supported catalog. The editor shows compatible entities and uses their supported options and limits. Review locks and other physical actions before enabling. Complex sequences can run through an existing Home Assistant script.
+
+**Only adjust lights that are on** is on for newly created step and hold actions. Existing settings retain their behavior. The action follows reported group membership and skips off and unavailable members. Groups without known membership are skipped when identifiable as groups. Every step rechecks which members are on. The meter reflects eligible members and stays quiet if none qualify. Turn off onboard movement for this mode.
+
+Disabled gestures and notifications stay visible. Saving an edited disabled gesture offers **Enable and save**, **Save as disabled** or **Cancel**. Guest Mode pauses enabled rules separately and remains active until restored.
+
+## Color controls
+
+Enter hex directly or open **Choose color** for a searchable list of standard names, spectrum selection and white warmth. The swatch shows the current choice. Native temperature applies only when targets share a supported Kelvin range. Inovelli LEDs approximate whites through the device's hue and white support. Hardware color changes still require the separate **Apply** action.
+
+## Share or create automations
+
+Use **Share selected gesture**, **Share notification** or **Share collection** to download or copy JSON. **Import automation** previews assignments, target mappings and dependencies before adding them disabled to the draft. **Create with AI** builds a prompt you can take to an assistant of your choice. Review optional local context before copying. See [Automation interchange](AUTOMATION_SCHEMA.md) for fields, examples and limits.
 
 ## Copy button settings
 
@@ -138,15 +156,15 @@ Hold the indicated paddle throughout the taps until the confirmation appears, th
 
 ### Panel troubleshooting
 
-Update in place from v0.3.0, v0.4.0 or v0.4.1. Version 0.5.0 keeps storage format 4 and the upgrade backup for older configurations. No switch reconfiguration is required.
+Update in place from v0.3.0, v0.4.0 v0.4.1 or v0.5.0. Version 0.6.0 keeps storage format 4 and the upgrade backup for older configurations. No switch reconfiguration is required.
 
 If the recovery screen appears, note the version and message and select **Reload panel**. If it persists, check **Settings → System → Logs** and the browser console for Flicker Fox. If Home Assistant cannot load the initial loader itself, the panel cannot display its own error. Check the network requests for both loader.js and panel.js. Keep credentials, device identifiers and full logs private.
 
-Check for 0.5.0 at the bottom after restarting and reloading the app. If scrolling fails, compare a fresh browser tab with the companion app. Record client version, zoom, pointer position, open dialogs and whether the sidebar itself scrolls. In browser developer tools check for a successful /flicker_fox_static/0.5.0/panel.js request.
+Check for 0.6.0 at the bottom after restarting and reloading the app. If scrolling fails, compare a fresh browser tab with the companion app. Record client version, zoom, pointer position, open dialogs and whether the sidebar itself scrolls. In browser developer tools check for a successful /flicker_fox_static/0.6.0/panel.js request.
 
 ## Physical acceptance checklist
 
-1. Confirm v0.5.0 and the header icon. Try scrolling near the edges, over expanded hardware settings and in a long search list on desktop and phone.
+1. Confirm v0.6.0 and the header icon. Try scrolling near the edges, over expanded hardware settings and in a long search list on desktop and phone.
 2. Select a known dimmable group in any-source mode. Compare HA readings near 1%, 5%, 10% and 50% with the display. Check a paddle hold, external adjustment and restoration. Compare upper-segment glow against Individual LED Testing.
 3. Rename an assigned custom animation and override one setting on one gesture. Verify the other assignment still uses Studio defaults.
 4. During a safe window on a suitable wired load, check a short scheduled Guest Mode session with all panels closed. Confirm physical settings and prior rule states afterward.

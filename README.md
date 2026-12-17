@@ -2,7 +2,7 @@
 
 <img src="custom_components/flicker_fox/brand/icon.png" alt="Flicker Fox detective fox icon" width="160">
 
-**Smart Switch Management and Notification Center for Home Assistant · v0.5.0**
+**Smart Switch Management and Notification Center for Home Assistant · v0.6.0**
 
 Use an Inovelli paddle to control a room of lights, display household status on individual LEDs, or welcome someone home with a short animation. The rules run locally in Home Assistant while the sidebar is closed.
 
@@ -12,19 +12,28 @@ Use an Inovelli paddle to control a room of lights, display household status on 
 - Copy a configuration between matching switches, review the targets and export a backup.
 - Review available hardware settings and temporarily restore conventional control on compatible wired loads.
 
-## New in 0.5.0
+## New in 0.6.0
 
-Copy gestures across switches, preview a configuration before saving and manage Guest Mode for one or several switches. All palettes have clearer controls and nested sections. Look for named rules in **LED Bar Automations & Notifications**. [Release notes](RELEASE_NOTES.md)
+Update the existing integration and restart Home Assistant when convenient. Existing gestures keep their settings. New brightness steps and holds default to adjusting lights that are already on.
+
+- Program Home Assistant switches, fans, media players, covers, locks, climate devices and other supported entities.
+- Select multiple targets before closing the picker. Review and keep or cancel the selection.
+- Use the physical illustration to choose a paddle and simulate its gesture. Overview separately shows inferred LED state.
+- Pick colors using hex, named colors, a spectrum or white warmth.
+- Share automations as JSON or generate an optional prompt for an AI assistant. Imports are added disabled for review.
+- Review explicit disabled and Guest Mode states. Pill buttons and consistent spacing apply across the panel.
+
+[Guide](https://github.com/danupshaw/Flicker-Fox/blob/v0.6.0/GUIDE.md) · [Automation schema](https://github.com/danupshaw/Flicker-Fox/blob/v0.6.0/AUTOMATION_SCHEMA.md)
 
 ## Installation
 
 1. Back up Home Assistant. Use Core 2025.12 or later with a supported switch already paired through Zigbee2MQTT, ZHA or Z-Wave JS.
 2. Open HACS or Marketplace, open **Custom repositories** and add `https://github.com/danupshaw/Flicker-Fox` as **Integration**.
-3. Download **Flicker Fox 0.5.0**. Restart Home Assistant when convenient.
+3. Download **Flicker Fox 0.6.0**. Restart Home Assistant when convenient.
 4. Open **Settings → Devices & services → Add integration → Flicker Fox**. Confirm setup and open the administrator sidebar. Refresh the browser once if necessary.
 5. Choose a switch and check **Hardware**. Start with a short **Animation Studio** preview. Setup does not change relay settings.
 
-For manual installation, extract the [release ZIP](https://github.com/danupshaw/Flicker-Fox/releases/tag/v0.5.0) and copy the complete `custom_components/flicker_fox` folder into the matching directory under the Home Assistant configuration folder. Continue with the restart and setup steps.
+For manual installation, extract the [release ZIP](https://github.com/danupshaw/Flicker-Fox/releases/tag/v0.6.0) and copy the complete `custom_components/flicker_fox` folder into the matching directory under the Home Assistant configuration folder. Continue with the restart and setup steps.
 
 ## Before using the switch
 

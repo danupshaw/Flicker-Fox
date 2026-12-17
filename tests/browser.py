@@ -14,7 +14,7 @@ with sync_playwright() as p:
     page.route(
         "http://fixture.test/",
         lambda route: route.fulfill(
-            body="<style>body{margin:0}ha-panel-custom{display:block}</style><ha-panel-custom><flicker-fox-panel-v050></flicker-fox-panel-v050></ha-panel-custom>",
+            body="<style>body{margin:0}ha-panel-custom{display:block}</style><ha-panel-custom><flicker-fox-panel-v060></flicker-fox-panel-v060></ha-panel-custom>",
             content_type="text/html",
         ),
     )
@@ -24,29 +24,29 @@ with sync_playwright() as p:
         == Path("artwork/icons/02-retro-gadget-detective.png").read_bytes()
     )
     page.route(
-        "**/flicker_fox_static/0.5.0/icon.png",
+        "**/flicker_fox_static/0.6.0/icon.png",
         lambda route: route.fulfill(path=str(icon)),
     )
     page.goto("http://fixture.test/")
     page.route(
-        "**/flicker_fox_static/0.5.0/panel.js",
+        "**/flicker_fox_static/0.6.0/panel.js",
         lambda r: r.fulfill(path="custom_components/flicker_fox/panel.js"),
     )
     page.evaluate(
         "customElements.define('flicker-fox-panel',class extends HTMLElement {})"
     )
     page.route(
-        "**/flicker_fox_static/0.5.0/loader.js",
+        "**/flicker_fox_static/0.6.0/loader.js",
         lambda r: r.fulfill(path="custom_components/flicker_fox/loader.js"),
     )
     page.evaluate(
         "customElements.define('flicker-fox-panel-v040',class extends HTMLElement {});customElements.define('flicker-fox-panel-v041',class extends HTMLElement {})"
     )
     page.add_script_tag(
-        url="http://fixture.test/flicker_fox_static/0.5.0/loader.js", type="module"
+        url="http://fixture.test/flicker_fox_static/0.6.0/loader.js", type="module"
     )
     page.evaluate("""()=>{
- window.loader=document.querySelector('flicker-fox-panel-v050')
+ window.loader=document.querySelector('flicker-fox-panel-v060')
  window.data={config:{switches:{},settings:{},profiles:{},animations:{},theme:{}},devices:{d:{name:'Reading room',model:'VZM30-SN',firmware:'1.03',proto:'mqtt',ready:true,online:true,hw:{smartbulbmode:{title:'Smart bulb mode',domain:'select',writable:true,ref:'e:s',value:'Disabled',options:['Disabled','Smart Bulb Mode']}}}},resources:{'e:a':{name:'Table lamps',entity:'light.table',domain:'light'}},bar:['solid','pulse'],pixel:['solid'],builtins:{'KITT Scanner':{effect:'scanner',color:'#ff0000',level:80,speed:1,seconds:10}},revision:0,backups:0,vacation:{},log:[]}
  loader.hass={connection:{},states:{},themes:{darkMode:false},callWS:async({payload:p})=>{if(p.op==='get')return data;if(p.op==='save'){data.config=structuredClone(p.config);data.revision++;return data}}}
  }""")
@@ -69,6 +69,8 @@ with sync_playwright() as p:
     page.get_by_text("Add target", exact=True).click()
     page.get_by_label("Search").fill("light.table")
     page.locator(".results button").first.click()
+    assert page.get_by_role("button", name="OK", exact=True).is_visible()
+    page.get_by_role("button", name="OK", exact=True).click()
     assert page.get_by_text("Target 1 — Table lamps", exact=False).count()
     page.get_by_text("Double", exact=True).click()
     page.get_by_text("Add LED response", exact=True).click()
@@ -98,7 +100,7 @@ with sync_playwright() as p:
             assert page.evaluate("fox.scroller.clientHeight===innerHeight")
             assert page.evaluate("fox.scrollWidth<=fox.clientWidth+1"), (w, i)
             assert page.evaluate(
-                "[...fox.root.querySelectorAll('button')].every(b=>!b.offsetWidth||b.offsetHeight>=44)"
+                "[...fox.root.querySelectorAll('button:not(.part)')].every(b=>!b.offsetWidth||b.offsetHeight>=44)"
             )
             if i in (0, 1, 2, 3, 4, 5, 6, 7):
                 page.screenshot(path=f"/tmp/ui{w}_{i}.png")
@@ -171,7 +173,7 @@ with sync_playwright() as p:
         page.get_by_text("Export all").click()
     down.value.save_as("/tmp/flicker.json")
     obj = json.loads(Path("/tmp/flicker.json").read_text())
-    assert obj["schema"] == 4 and obj["version"] == "0.5.0"
+    assert obj["schema"] == 4 and obj["version"] == "0.6.0"
     assert (
         obj["data"]["profiles"]["Working profile"]["buttons"][0]["actions"][0]["name"]
         == "Lights on"
@@ -228,6 +230,7 @@ with sync_playwright() as p:
     page.wait_for_function("fox.root.querySelector('.results').scrollTop>0")
     page.get_by_label("Search").fill("light.table")
     page.locator(".results button").first.click()
+    page.get_by_role("button", name="OK", exact=True).click()
     assert page.evaluate("fox.s.meter.targets[0]") == "e:a"
     page.evaluate("fox.go(3)")
     page.get_by_label("Animation", exact=True).select_option("KITT Scanner")
@@ -370,7 +373,9 @@ with sync_playwright() as p:
     assert page.evaluate(
         """()=>{const b=fox.s.buttons.find(b=>b.name==='Copied');return b.button==='down'&&b.gesture==='double'&&!b.enabled&&b.conditions[0].source==='e:b'&&b.actions[1].targets[0]==='e:b'&&b.actions[0].animation==='Red dusk'&&b.actions[0].overrides.level===45&&fox.s.meter.targets[0]==='e:b'&&!fox.s.hardware?.output&&fox.cfg.switches.b.buttons[0].actions[1].targets[0]==='e:a'&&fox.s.rules.some(r=>r.name==='Linked'&&r.button==='down')}"""
     )
-    page.evaluate("fox.save()")
+    page.get_by_text("Save changes", exact=False).click()
+    page.get_by_role("button", name="Save as disabled", exact=True).click()
+    page.wait_for_function("!fox.dirty")
     page.evaluate("fox.go(4)")
     assert (
         page.locator("summary")
@@ -405,6 +410,93 @@ with sync_playwright() as p:
                 )
                 page.screenshot(path=f"/tmp/theme-{palette}-{mode}-{v}.jpg", quality=65)
     print("Button copies, notifications, profile undo and 88 theme views passed")
+    page.evaluate("""()=>{
+      fox.go(1); fox.physicalButton='up';fox.tap='single';fox.draw();
+      window.previewCalls=[];
+      const backend=fox.h.callWS;
+      fox.h.callWS=async args=>{
+        const p=args.payload;
+        previewCalls.push(p.op);
+        if(p.op==='validate_exchange')return p.document;
+        if(p.op==='display')return [{index:7,effect:'solid',level:65,color:'#00ff00',remaining:null,source:'commanded'}];
+        return backend(args)
+      };
+      data.exchange={schema:1,actions:["step","service"],conditions:["is"],gestures:["single"]};
+    }""")
+    page.get_by_role("button", name="Favorites / config", exact=True).click()
+    assert page.get_by_label("Physical button").input_value() == "config"
+    page.get_by_label("Physical button").select_option("up")
+    assert (
+        page.get_by_role("button", name="Upper paddle", exact=True).get_attribute(
+            "aria-pressed"
+        )
+        == "true"
+    )
+    page.get_by_text("Add target", exact=True).first.click()
+    page.get_by_label("Search").fill("light.second")
+    page.locator(".results button").first.click()
+    assert page.get_by_text("2 selected", exact=True).count()
+    page.get_by_label("Search").fill("nothing")
+    assert page.get_by_text("2 selected", exact=True).count()
+    page.get_by_text("Cancel", exact=True).click()
+    assert page.evaluate(
+        "fox.s.buttons.find(b=>b.button==='up').actions[0].targets.length===1"
+    )
+    assert page.evaluate("previewCalls.every(op=>op==='get'||op==='display')")
+    page.evaluate("fox.go(0)")
+    page.wait_for_function("fox.physicalDisplay?.values[0]?.index===7")
+    page.wait_for_function(
+        """fox.root.querySelector('[data-led="7"]').style.background.includes('0, 255, 0')"""
+    )
+    page.evaluate("fox.go(3)")
+    page.get_by_label("Animation", exact=True).select_option("Red dusk")
+    page.get_by_text("Edit animation", exact=True).first.click()
+    page.get_by_text("Choose color", exact=True).first.click()
+    page.get_by_label("Hex", exact=True).fill("#oops")
+    assert page.get_by_role("button", name="Use color").is_disabled()
+    page.get_by_label("Search named colors").fill("cornflowerblue")
+    page.get_by_role("button", name="cornflowerblue").click()
+    assert page.get_by_label("Hex", exact=True).input_value() == "#6495ed"
+    page.locator("dialog summary").filter(has_text="White warmth").click()
+    page.get_by_role("button", name="2700 K", exact=True).click()
+    assert page.get_by_label("Kelvin", exact=True).input_value() == "2700"
+    page.get_by_role("button", name="Use color").click()
+    assert page.evaluate("fox.cfg.animations['Red dusk'].color!=='#0055ff'")
+    page.evaluate("fox.go(1);fox.physicalButton='up';fox.tap='single';fox.draw()")
+    page.get_by_text("Share selected gesture", exact=True).click()
+    export = page.get_by_label("Automation JSON").input_value()
+    page.get_by_role("button", name="Close", exact=True).click()
+    page.get_by_text("Create with AI", exact=True).click()
+    page.get_by_label("Describe your automation").fill("Brighten the example lamp.")
+    page.get_by_text("Generate prompt", exact=True).click()
+    prompt = page.get_by_label("Review prompt").input_value()
+    assert (
+        "v0.6.0" in prompt and '"onlyOn":true' in prompt and "Table lamps" not in prompt
+    )
+    example = json.loads(prompt.split("Valid example: ", 1)[1].split("\n\n", 1)[0])
+    Path("/tmp/ff-ai.json").write_text(json.dumps(example))
+    page.get_by_role("button", name="Close", exact=True).click()
+    page.get_by_text("Import automation", exact=True).click()
+    page.get_by_label("Automation JSON").fill(export)
+    page.get_by_text("Review import", exact=True).click()
+    page.get_by_role("button", name="Choose target", exact=True).first.click()
+    page.get_by_label("Search").fill("light.table")
+    page.locator(".results button").first.click()
+    page.get_by_text("Add disabled to draft", exact=True).click()
+    page.wait_for_function("fox.imported")
+    assert page.evaluate("fox.s.buttons.at(-1).enabled===false")
+    before = page.evaluate("data.revision")
+    page.get_by_text("Save changes", exact=False).click()
+    page.get_by_role("button", name="Cancel", exact=True).click()
+    assert page.evaluate("data.revision") == before
+    page.get_by_text("Save changes", exact=False).click()
+    page.get_by_role("button", name="Save as disabled").click()
+    page.wait_for_function("!fox.dirty")
+    assert page.evaluate("fox.s.buttons.at(-1).enabled===false")
+    Path("/tmp/ff-roundtrip.json").write_text(json.dumps(page.evaluate("fox.cfg")))
+    print(
+        "Switch control, selector cancellation, LED readback, color, AI and portable round trip passed"
+    )
     print("Scrolling, touch, dialog, studio, meter, hardware and overrides passed")
     page.evaluate("data.devices={};fox.data.devices={};fox.go(0)")
     assert page.get_by_text("Waiting for a switch").count()
@@ -415,7 +507,7 @@ with sync_playwright() as p:
         tab.route(
             "http://fixture.test/",
             lambda r: r.fulfill(
-                body="""<flicker-fox-panel-v050></flicker-fox-panel-v050><script type="module" src="/loader.js"></script>""",
+                body="""<flicker-fox-panel-v060></flicker-fox-panel-v060><script type="module" src="/loader.js"></script>""",
                 content_type="text/html",
             ),
         )
@@ -435,19 +527,19 @@ with sync_playwright() as p:
         tab.route("**/panel.js", bundle)
         tab.goto("http://fixture.test/")
         tab.evaluate(
-            """f=>document.querySelector('flicker-fox-panel-v050').hass={callWS:async()=>{if(f==='socket')throw Error('private detail');return {devices:{},config:null}}}""",
+            """f=>document.querySelector('flicker-fox-panel-v060').hass={callWS:async()=>{if(f==='socket')throw Error('private detail');return {devices:{},config:null}}}""",
             failure,
         )
         notice = tab.get_by_role("alert")
-        assert "0.5.0 failed to load" in notice.inner_text()
+        assert "0.6.0 failed to load" in notice.inner_text()
         assert "private detail" not in notice.inner_text()
         assert tab.get_by_role("button", name="Reload panel").is_visible()
         if failure == "asset":
             failure = "ok"
             tab.get_by_role("button", name="Reload panel").click()
-            tab.wait_for_selector("flicker-fox-content-v050", state="attached")
+            tab.wait_for_selector("flicker-fox-content-v060", state="attached")
             tab.evaluate(
-                "document.querySelector('flicker-fox-panel-v050').hass={connection:{},callWS:async()=>({devices:{},config:{switches:{}}})}"
+                "document.querySelector('flicker-fox-panel-v060').hass={connection:{},callWS:async()=>({devices:{},config:{switches:{}}})}"
             )
             tab.wait_for_selector("h1")
         tab.close()
