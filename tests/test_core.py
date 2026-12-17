@@ -423,6 +423,71 @@ class Core(unittest.IsolatedAsyncioTestCase):
         await self.e.lights("d", a | dict(onlyOn=False, targets=["e:b"]))
         self.assertEqual(self.calls[-1]["entity_id"], "light.b")
 
+    async def test_brightness_failure_isolated_and_order_independent(self):
+        for key, initial in {
+            "a": "on",
+            "b": "off",
+            "c": "on",
+            "missing": "unavailable",
+        }.items():
+            self.e.resources["e:" + key] = dict(entity="light." + key, domain="light")
+            self.h.states.async_set(
+                "light." + key,
+                initial,
+                dict(brightness=100, supported_color_modes=["brightness"]),
+            )
+
+        async def change(call):
+            entity = call.data["entity_id"]
+            self.calls.append(entity)
+            if entity == "light.a":
+                raise ValueError("simulated bridge failure")
+            current = self.h.states.get(entity)
+            self.h.states.async_set(
+                entity,
+                "on",
+                dict(current.attributes)
+                | {
+                    "brightness": max(
+                        1,
+                        current.attributes["brightness"]
+                        + round(2.55 * call.data["brightness_step_pct"]),
+                    )
+                },
+            )
+
+        self.h.services.async_register("light", "turn_on", change)
+        refs = ["e:a", "e:b", "e:c", "e:missing"]
+        for kind in ("step", "hold"):
+            for step in (-5, 5):
+                for only_on in (False, True):
+                    for targets in (refs, list(reversed(refs))):
+                        self.h.states.async_set(
+                            "light.b",
+                            "off",
+                            dict(brightness=100, supported_color_modes=["brightness"]),
+                        )
+                        self.calls.clear()
+                        before = self.h.states.get("light.c").attributes["brightness"]
+                        await self.e.lights(
+                            "d",
+                            dict(kind=kind, step=step, targets=targets, onlyOn=only_on),
+                        )
+                        self.assertEqual(
+                            set(self.calls),
+                            {"light.a", "light.c"}
+                            if only_on
+                            else {"light.a", "light.b", "light.c"},
+                        )
+                        self.assertEqual(
+                            self.h.states.get("light.b").state,
+                            "off" if only_on else "on",
+                        )
+                        self.assertEqual(
+                            self.h.states.get("light.c").attributes["brightness"],
+                            before + round(2.55 * step),
+                        )
+
     async def test_exchange_and_display_are_read_only(self):
         from custom_components.flicker_fox.schema import validate_exchange
 
@@ -644,8 +709,8 @@ class Core(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await async_setup_entry(self.h, None))
             runtime = self.h.data["flicker_fox"]
             paths = self.h.http.async_register_static_paths.call_args.args[0]
-            self.assertTrue(any(p.url_path.endswith("0.6.0/icon.png") for p in paths))
-            self.assertTrue(any(p.url_path.endswith("0.6.0/loader.js") for p in paths))
+            self.assertTrue(any(p.url_path.endswith("0.6.1/icon.png") for p in paths))
+            self.assertTrue(any(p.url_path.endswith("0.6.1/loader.js") for p in paths))
             self.assertTrue(self.h.data[DATA_PANELS]["flicker-fox"].require_admin)
             self.assertIn("flicker_fox/manage", self.h.data["websocket_api"])
             if not i:

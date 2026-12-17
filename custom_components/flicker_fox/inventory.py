@@ -50,7 +50,20 @@ def scan(hass):
         if d["key"] in found:
             ambiguous.add(d["key"])
             continue
-        d.update(hw={}, online=False, area=device.area_id, labels=list(device.labels))
+        area = areas.get(device.area_id)
+        included = ["area:" + area.id] if area else []
+        if area and area.floor_id:
+            included.append("floor:" + area.floor_id)
+        included.extend(
+            "label:" + x for x in set(device.labels) | set(area.labels if area else [])
+        )
+        d.update(
+            hw={},
+            online=False,
+            area=device.area_id,
+            labels=list(device.labels),
+            included=included,
+        )
         if d["proto"] == "mqtt":
             try:
                 from homeassistant.components.mqtt.debug_info import info_for_device
@@ -230,7 +243,7 @@ class Hardware:
         versions[key] = versions.get(key, 0) + 1
         await self.store.async_save(self.db)
 
-    async def vacation(self, key, enable, accept=False, due=None):
+    async def vacation(self, key, enable, accept=False, due=None, shared=False):
         active = self.db["vacation"]
         d = self.describe(self.devices[key])
         if enable:
@@ -240,7 +253,7 @@ class Hardware:
                     schedules.get(key, {}).get("state", "active") == "active",
                     "Review incomplete physical changes before scheduling",
                 )
-                schedules[key] = {"due": due, "state": "active"}
+                schedules[key] = {"due": due, "state": "active", "shared": shared}
                 await self.save_guest(key)
                 return []
             self.db.setdefault("completed", {}).pop(key, None)
@@ -263,7 +276,11 @@ class Hardware:
                 )
                 snapshot[k] = [it["value"], off]
             active[key] = snapshot
-            self.db.setdefault("schedule", {})[key] = {"due": due, "state": "applying"}
+            self.db.setdefault("schedule", {})[key] = {
+                "due": due,
+                "state": "applying",
+                "shared": shared,
+            }
             await self.save_guest(key)
             self.cancel_device(key)
             errors = await self.hardware(key, {k: v[1] for k, v in snapshot.items()})

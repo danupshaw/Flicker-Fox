@@ -441,30 +441,83 @@ class Engine(Hardware):
             add(s, set())
         return list(bulbs.values())
 
-    def on_bulbs(self, refs):
-        """Expand known groups. Unknown membership cannot safely receive a step."""
+    def dimmable_lights(self, refs, only_on=False):
+        """Expand reported members and deduplicate groups and individual lights."""
         eligible = {}
-        by_entity = {v.get("entity"): v for v in self.resources.values()}
+        groups = {v.get("entity") for v in self.resources.values() if v.get("group")}
+        visited = set()
 
-        def add(state, seen):
-            if not state or state.domain != "light" or state.entity_id in seen:
+        def add(state):
+            if not state or state.domain != "light" or state.entity_id in visited:
                 return
+            visited.add(state.entity_id)
             members = state.attributes.get("entity_id")
             if isinstance(members, (tuple, list)) and members:
                 for member in members:
-                    add(self.hass.states.get(member), seen | {state.entity_id})
-            elif (
-                not by_entity.get(state.entity_id, {}).get("group")
-                and not state.attributes.get("is_hue_group")
-                and state.state == "on"
-                and set(state.attributes.get("supported_color_modes") or [])
+                    add(self.hass.states.get(member))
+                return
+            if only_on and (
+                state.state != "on"
+                or state.entity_id in groups
+                or state.attributes.get("is_hue_group")
+            ):
+                return
+            if state.state in ("on", "off") and (
+                set(state.attributes.get("supported_color_modes") or [])
                 - {"onoff", "unknown"}
+                or isinstance(state.attributes.get("brightness"), (int, float))
             ):
                 eligible[state.entity_id] = state
 
         for state in self.targets(refs):
-            add(state, set())
+            add(state)
         return list(eligible.values())
+
+    def on_bulbs(self, refs):
+        return self.dimmable_lights(refs, only_on=True)
+
+    async def adjust(self, k, action, meter_state=None):
+        only_on = action.get("onlyOn", False)
+        states = self.dimmable_lights(action["targets"], only_on)
+        if not states:
+            return
+        if meter_state is None:
+            meter_state = self.begin_meter(k, action)
+        if meter_state:
+            meter_state["until"] = time.monotonic() + meter_state["linger"]
+        step = action.get("step", 5)
+        held = action["kind"] == "hold"
+        if held and "rate" in action:
+            step = (1 if step > 0 else -1) * max(1, round(action["rate"] * 0.5))
+        slots = asyncio.Semaphore(4)
+
+        async def dispatch(entity_id):
+            async with slots:
+                current = self.hass.states.get(entity_id)
+                if (
+                    not self.enabled(k)
+                    or not current
+                    or current.state not in ("on", "off")
+                ):
+                    return
+                if only_on and current.state != "on":
+                    return
+                params = {"entity_id": entity_id, "brightness_step_pct": step}
+                if held and current.attributes.get("supported_features", 0) & 32:
+                    params["transition"] = min(0.45, action.get("interval", 0.5) * 0.85)
+                try:
+                    async with asyncio.timeout(4):
+                        await self.hass.services.async_call(
+                            "light", "turn_on", params, blocking=True
+                        )
+                except Exception as err:
+                    self.note(
+                        f"Brightness failed for {current.name}: {type(err).__name__}"
+                    )
+
+        async with asyncio.TaskGroup() as group:
+            for state in states:
+                group.create_task(dispatch(state.entity_id))
 
     async def basic_control(self, key, action):
         """Preserve existing light toggles while allowing mixed-domain power actions."""
@@ -561,8 +614,13 @@ class Engine(Hardware):
             self.meters.pop(k, None)
             return None
         only_on = a.get("onlyOn", False)
-        states = (self.on_bulbs if only_on else self.bulbs)(a["targets"])
-        if only_on and not states:
+        adjusting = a.get("kind") in ("step", "hold")
+        states = (
+            self.dimmable_lights(a["targets"], only_on)
+            if adjusting
+            else self.bulbs(a["targets"])
+        )
+        if adjusting and not states:
             return None
         agg = a.get("aggregate", "mean")
         pct = intensity(states, agg)
@@ -571,6 +629,7 @@ class Engine(Hardware):
             targets=a["targets"],
             aggregate=agg,
             only_on=only_on,
+            adjusting=adjusting,
             level=a.get("indicator", 80),
             color=(a if native else settings).get("color", "#ffffff"),
             priority=a.get("priority", self.cfg["settings"].get("feedback", 70)),
@@ -595,48 +654,22 @@ class Engine(Hardware):
         return m
 
     async def lights(self, k, a, progress=None):
-        only_on = a.get("onlyOn", False)
-        states = (self.on_bulbs if only_on else self.targets)(a["targets"])
-        if only_on and not states:
-            return
-        check(states, "No available lights")
         kind = a["kind"]
+        if kind in ("step", "hold"):
+            await self.adjust(k, a, progress)
+            return
+        states = self.targets(a["targets"])
+        check(states, "No available lights")
         off = kind == "off" or (
             kind == "toggle" and any(s.state == "on" for s in states)
         )
-        if kind in ("step", "hold"):
-            if not any(
-                set(s.attributes.get("supported_color_modes") or [])
-                - {"onoff", "unknown"}
-                for s in states
-            ):
-                raise ValueError("No available dimmable lights")
-            if progress is None:
-                progress = self.begin_meter(k, a)
-            if progress:
-                progress["until"] = time.monotonic() + progress["linger"]
         for s in states:
             if not self.enabled(k):
                 return
-            if only_on and (
-                not (current := self.hass.states.get(s.entity_id))
-                or current.state != "on"
-            ):
-                continue
             attrs = s.attributes
             modes = set(attrs.get("supported_color_modes") or []) - {"onoff", "unknown"}
             args = {"entity_id": s.entity_id}
-            if kind in ("step", "hold"):
-                if not modes:
-                    continue
-                step = a.get("step", 5)
-                if kind == "hold":
-                    if "rate" in a:
-                        step = (1 if step > 0 else -1) * max(1, round(a["rate"] * 0.5))
-                    if attrs.get("supported_features", 0) & 32:
-                        args["transition"] = min(0.45, a.get("interval", 0.5) * 0.85)
-                args["brightness_step_pct"] = step
-            elif not off and (a.get("fixed") or kind == "apply"):
+            if not off and (a.get("fixed") or kind == "apply"):
                 if modes and a.get("brightness"):
                     args["brightness_pct"] = a["brightness"]
                 if a.get("kelvin") and "color_temp" in modes:
@@ -658,31 +691,41 @@ class Engine(Hardware):
                 "light", "turn_off" if off else "turn_on", args, blocking=True
             )
 
-    async def native_hold(self, a):
-        # Only explicitly selected Z2M dimmer endpoints, never the event source by default.
-        targets = a.get("targets", [])
-        check(len(targets) == 1, "Choose one compatible dimmer for native movement")
+    def native_endpoint(self, action):
+        targets = action.get("targets", [])
+        if len(targets) != 1 or action.get("onlyOn"):
+            return None
         key = targets[0]
-        endpoint = next(
+        state = self.value(key)
+        if (
+            not state
+            or state.state != "on"
+            or not (
+                set(state.attributes.get("supported_color_modes") or [])
+                - {"onoff", "unknown"}
+            )
+        ):
+            return None
+        return next(
             (
-                d
-                for d in self.devices.values()
-                if d["proto"] == "mqtt"
-                and d["model"] in ("VZM30-SN", "VZM31-SN")
-                and d.get("topic")
+                device
+                for device in self.devices.values()
+                if device["proto"] == "mqtt"
+                and device["model"] in ("VZM30-SN", "VZM31-SN")
+                and device.get("topic")
                 and any(
-                    x["domain"] == "light" and x["ref"] == key for x in d["hw"].values()
+                    row["domain"] == "light" and row["ref"] == key
+                    for row in device["hw"].values()
                 )
             ),
             None,
         )
-        state = self.value(key)
+
+    async def native_hold(self, a):
+        # Only explicitly selected Z2M dimmer endpoints, never the event source by default.
+        endpoint = self.native_endpoint(a)
         check(
-            endpoint
-            and state
-            and state.state == "on"
-            and set(state.attributes.get("supported_color_modes") or [])
-            - {"onoff", "unknown"},
+            endpoint,
             "Native movement requires an on, dimmable Inovelli Zigbee2MQTT endpoint",
         )
 
@@ -766,7 +809,7 @@ class Engine(Hardware):
                 until = time.monotonic() + 12
                 progress = self.begin_meter(k, a, True)
                 try:
-                    if a.get("nativeMove"):
+                    if a.get("nativeMove") and self.native_endpoint(a):
                         await self.native_hold(a)
                         return
                     async with asyncio.timeout(12):
@@ -960,8 +1003,10 @@ class Engine(Hardware):
             if not m["busy"] and now >= m["until"]:
                 self.meters.pop(k, None)
             else:
-                states = (self.on_bulbs if m.get("only_on") else self.bulbs)(
-                    m["targets"]
+                states = (
+                    self.dimmable_lights(m["targets"], m.get("only_on", False))
+                    if m.get("adjusting")
+                    else self.bulbs(m["targets"])
                 )
                 m["members"] = {s.entity_id for s in states}
                 pct = intensity(states, m["aggregate"])

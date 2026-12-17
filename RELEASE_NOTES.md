@@ -1,12 +1,11 @@
-# Flicker Fox v0.6.0
+# Flicker Fox v0.6.1
 
-Update the existing integration and restart Home Assistant when convenient. Existing gestures keep their settings. New brightness steps and holds default to adjusting lights that are already on.
+Update the existing integration and restart Home Assistant when convenient. Existing gestures keep their brightness settings.
 
-- Program Home Assistant switches, fans, media players, covers, locks, climate devices and other supported entities.
-- Select multiple targets before closing the picker. Review and keep or cancel the selection.
-- Use the physical illustration to choose a paddle and simulate its gesture. Overview separately shows inferred LED state.
-- Pick colors using hex, named colors, a spectrum or white warmth.
-- Share automations as JSON or generate an optional prompt for an AI assistant. Imports are added disabled for review.
-- Review explicit disabled and Guest Mode states. Pill buttons and consistent spacing apply across the panel.
+- Brightness steps and holds process each eligible light, including known members of overlapping groups. A failed light command no longer prevents the other commands. The on-only setting skips off lights and groups without known membership.
+- Keep your place while editing. Filter switches beside the switch selector and open any of the three switch managers from Overview.
+- Review shared and independent Guest Mode schedules before applying them. Disabling Guest Mode restores the recorded switch settings.
+- Use compact buttons, synchronized numeric sliders and a compact named-color list. Color swatches are integrated into their controls.
+- Create with AI includes only the local targets you select and keeps the JSON import preview.
 
-[Guide](https://github.com/danupshaw/Flicker-Fox/blob/v0.6.0/GUIDE.md) · [Automation schema](https://github.com/danupshaw/Flicker-Fox/blob/v0.6.0/AUTOMATION_SCHEMA.md)
+[Guide](https://github.com/danupshaw/Flicker-Fox/blob/v0.6.1/GUIDE.md)

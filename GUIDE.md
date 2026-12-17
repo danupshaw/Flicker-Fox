@@ -1,4 +1,4 @@
-# Flicker Fox 0.6.0 · setup and recovery
+# Flicker Fox 0.6.1 · setup and recovery
 
 Follow the [installation steps](README.md#installation) first. The integration uses the existing Home Assistant connection to each switch. It does not replace firmware, pair devices or change wiring parameters during discovery.
 
@@ -40,17 +40,19 @@ Select a paddle or Favorites in the illustration or dropdown. The nearby LED str
 
 Search for several targets, then select **OK**. The selection stays visible across filters. **Cancel** keeps your previous targets. A device with several controls is best targeted through the intended entity. For general on, off or toggle commands, Lights is the initial filter. Change the filter to see other supported entities. Use **Home Assistant device action** for speed, position, playback, volume, temperature, operating mode or other actions registered in the supported catalog. The editor shows compatible entities and uses their supported options and limits. Review locks and other physical actions before enabling. Complex sequences can run through an existing Home Assistant script.
 
-**Only adjust lights that are on** is on for newly created step and hold actions. Existing settings retain their behavior. The action follows reported group membership and skips off and unavailable members. Groups without known membership are skipped when identifiable as groups. Every step rechecks which members are on. The meter reflects eligible members and stays quiet if none qualify. Turn off onboard movement for this mode.
+**Only adjust lights that are on** is on for newly created step and hold actions. Existing settings retain their behavior. The action follows reported group membership and skips off and unavailable members. Groups without known membership are skipped when identifiable as groups. Each repeat rechecks which members are on. A failed or unavailable light does not stop other eligible targets. If a group does not report membership, select the individual lights directly. The held gesture and meter use the same dimmable target set. The meter reflects eligible members and stays quiet if none qualify. Turn off onboard movement for this mode.
 
 Disabled gestures and notifications stay visible. Saving an edited disabled gesture offers **Enable and save**, **Save as disabled** or **Cancel**. Guest Mode pauses enabled rules separately and remains active until restored.
 
+Use **Filter** beside the switch selector. Select an area, floor or label. An edited switch outside the filter is identified separately and keeps its draft. Overview links directly to Button Manager, LED Manager and Hardware Manager.
+
 ## Color controls
 
-Enter hex directly or open **Choose color** for a searchable list of standard names, spectrum selection and white warmth. The swatch shows the current choice. Native temperature applies only when targets share a supported Kelvin range. Inovelli LEDs approximate whites through the device's hue and white support. Hardware color changes still require the separate **Apply** action.
+Enter hex directly or open **Choose color** for a searchable list of standard names, spectrum selection and white warmth. The swatch on the color button shows the current choice. When a light uses native white warmth, the button shows the configured Kelvin value. Brightness and fade sliders share the exact entry fields. Clearing the value retains the current light setting. Native temperature applies only when targets share a supported Kelvin range. Inovelli LEDs approximate whites through the device's hue and white support. Hardware color changes still require the separate **Apply** action.
 
 ## Share or create automations
 
-Use **Share selected gesture**, **Share notification** or **Share collection** to download or copy JSON. **Import automation** previews assignments, target mappings and dependencies before adding them disabled to the draft. **Create with AI** builds a prompt you can take to an assistant of your choice. Review optional local context before copying. See [Automation interchange](AUTOMATION_SCHEMA.md) for fields, examples and limits.
+Use **Share selected gesture**, **Share notification** or **Share collection** to download or copy JSON. **Import automation** previews assignments, target mappings and dependencies before adding them disabled to the draft. **Create with AI** builds a prompt you can take to an assistant of your choice. Use Select optional local targets to choose the entities to include. The prompt starts with zero local targets. Review optional context before copying. See [Automation interchange](AUTOMATION_SCHEMA.md) for fields, examples and limits.
 
 ## Copy button settings
 
@@ -124,7 +126,9 @@ A bulk action updates the individual records. Changing one schedule replaces onl
 
 Guest Mode requires readable and writable Smart Bulb Mode and local protection controls. It records their previous values before attempting changes, pauses rules and disables those two options. Check each target. A failed change leaves the snapshot available and rules paused. Restore after reviewing reported values, or keep the current settings if you made a manual change. A dedicated triple, quadruple or quintuple gesture can toggle this mode while HA is online. Do not assign it until conventional switching is safe.
 
-Under **Guest Mode — Individual Switches**, choose **Enable indefinitely** or enter a time and choose **Enable with a schedule**. Use **Change restoration time** to edit it. **Cancel schedule** keeps Guest Mode active indefinitely. **Restore now** restores the saved settings. Under **Guest Mode — Multiple Switches**, select devices and use the selected controls, or explicitly enable all eligible switches or restore all active ones. A shared time replaces the schedules in that selection while retaining original recovery values. Confirm the names before proceeding. Times use the Home Assistant timezone. Choose another time if a daylight-saving transition skips or repeats a local time.
+In **Guest Mode — Multiple Switches**, select the switches and choose an end time or indefinite operation. Their individual cards show the pending shared values beside the current operational status. Deselecting a switch removes its pending shared values. Editing its individual schedule removes it from the pending selection.
+
+Use **Enable Guest Mode** or **Update Guest Mode** to apply a pending change. **Disable Guest Mode** restores the recorded hardware settings and resumes Flicker Fox rules. Times use the Home Assistant timezone. If a daylight-saving transition skips or repeats your chosen time, choose a different time.
 
 Home Assistant evaluates due records on discovery and every ten seconds while running. You may close every browser. An offline switch remains pending. A mismatch, interrupted write or partial failure requires review. No action can run while Home Assistant is offline. Home Assistant reconciles overdue schedules after startup when the required controls report. Check the result for each switch. If reported settings differ from the expected guest state, review manual changes before resuming. External automations remain active.
 
@@ -156,15 +160,15 @@ Hold the indicated paddle throughout the taps until the confirmation appears, th
 
 ### Panel troubleshooting
 
-Update in place from v0.3.0, v0.4.0 v0.4.1 or v0.5.0. Version 0.6.0 keeps storage format 4 and the upgrade backup for older configurations. No switch reconfiguration is required.
+Update in place from v0.3.0, v0.4.0 v0.4.1 or v0.5.0. Version 0.6.1 keeps storage format 4 and the upgrade backup for older configurations. No switch reconfiguration is required.
 
 If the recovery screen appears, note the version and message and select **Reload panel**. If it persists, check **Settings → System → Logs** and the browser console for Flicker Fox. If Home Assistant cannot load the initial loader itself, the panel cannot display its own error. Check the network requests for both loader.js and panel.js. Keep credentials, device identifiers and full logs private.
 
-Check for 0.6.0 at the bottom after restarting and reloading the app. If scrolling fails, compare a fresh browser tab with the companion app. Record client version, zoom, pointer position, open dialogs and whether the sidebar itself scrolls. In browser developer tools check for a successful /flicker_fox_static/0.6.0/panel.js request.
+Check for 0.6.1 at the bottom after restarting and reloading the app. If scrolling fails, compare a fresh browser tab with the companion app. Record client version, zoom, pointer position, open dialogs and whether the sidebar itself scrolls. In browser developer tools check for a successful /flicker_fox_static/0.6.1/panel.js request.
 
 ## Physical acceptance checklist
 
-1. Confirm v0.6.0 and the header icon. Try scrolling near the edges, over expanded hardware settings and in a long search list on desktop and phone.
+1. Confirm v0.6.1 and the header icon. Try scrolling near the edges, over expanded hardware settings and in a long search list on desktop and phone.
 2. Select a known dimmable group in any-source mode. Compare HA readings near 1%, 5%, 10% and 50% with the display. Check a paddle hold, external adjustment and restoration. Compare upper-segment glow against Individual LED Testing.
 3. Rename an assigned custom animation and override one setting on one gesture. Verify the other assignment still uses Studio defaults.
 4. During a safe window on a suitable wired load, check a short scheduled Guest Mode session with all panels closed. Confirm physical settings and prior rule states afterward.

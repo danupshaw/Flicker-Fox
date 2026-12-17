@@ -30,7 +30,7 @@ from .schema import (
 )
 
 DOMAIN = "flicker_fox"
-URL = "/flicker_fox_static/0.6.0/panel.js"
+URL = "/flicker_fox_static/0.6.1/panel.js"
 SERVICES = ("play_animation", "stop_animation", "show_brightness_meter")
 
 
@@ -426,7 +426,11 @@ async def operation(e, p):
                     result[k] = await e.hardware(k, p["changes"])
                 else:
                     result[k] = await e.vacation(
-                        k, p.get("enable", False), op == "keep", due
+                        k,
+                        p.get("enable", False),
+                        op == "keep",
+                        due,
+                        p.get("shared") is True,
                     )
             except Exception as exc:
                 result[k] = [str(exc)]
@@ -522,7 +526,7 @@ async def async_setup_entry(hass, entry):
     await panel_custom.async_register_panel(
         hass,
         "flicker-fox",
-        "flicker-fox-panel-v060",
+        "flicker-fox-panel-v061",
         sidebar_title="Flicker Fox",
         sidebar_icon="mdi:light-switch",
         module_url=URL.replace("panel.js", "loader.js"),

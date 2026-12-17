@@ -1,6 +1,6 @@
 # Flicker Fox automation interchange v1
 
-Flicker Fox v0.6.0 shares individual button gestures, linked notifications and collections as JSON. Use **Import automation** in Button Manager or LED Bar Automations & Notifications. A backup or Home Assistant automation YAML uses a different format.
+Flicker Fox v0.6.1 shares individual button gestures, linked notifications and collections as JSON. Use **Import automation** in Button Manager or LED Bar Automations & Notifications. A backup or Home Assistant automation YAML uses a different format.
 
 ## Document
 

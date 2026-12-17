@@ -2,7 +2,29 @@
 
 Smart Switch Management and Notification Center for Home Assistant.
 
-**Status (2026-12-17)** · v0.6.0.
+**Status (2026-12-17)** · v0.6.1.
+
+## v0.6.1 corrective acceptance
+
+Reviewed standards 1.5.0 at `38c9c06ba1149f1b4d224fafbb05390896951392` and applied the owner-approved 1.6.0 update at `ac0b15d1a8a7c7b00df5b00d4ad7415c7c13938f`. The published v0.6.0 ZIP matches tag `478814f`.
+
+The earlier brightness path awaited each command in order and exited on the first error. A native movement flag could survive a choice of several targets. Simulated tests cover independent dispatch, group expansion and failure isolation. The runtime now uses one dimmable-member resolver for commands and meter readings. Opaque groups are skipped for on-only dimming. No production hardware result is inferred from these tests.
+
+Action expansion was keyed by render order and depended on the queued toggle event. The editor now captures its current expansion before rerendering and keeps action IDs stable during type changes. The former switch filter also automatically included the selected switch and depended on hardware entity membership. The contextual filter accounts for device and entity associations and labels an edited out-of-filter switch separately.
+
+Guest Mode uses one persisted schedule per switch. Pending shared settings appear in both editors. An individual edit detaches the switch from the pending shared selection. The optional shared marker records how the operational setting was applied. Earlier schedules and recovery records remain valid without it.
+
+The measured AI prompt comparison used 300 synthetic entities and identical requests. Character counts are before and after, with matching input targets selected for the new prompt. The old inventory option included all 300 entities.
+
+| Request | v0.6.0 | v0.6.1 |
+|---|---:|---:|
+| Single light | 20,318 | 1,793 |
+| Multiple lights | 20,315 | 1,916 |
+| Non-light switch | 20,317 | 4,094 |
+| Sensor notification | 20,362 | 4,139 |
+| Custom animation | 6,507 | 3,981 |
+| Mixed domains | 20,340 | 4,255 |
+| Light with no local targets | 6,489 | 1,663 |
 
 ## v0.6.0 implementation and acceptance
 
