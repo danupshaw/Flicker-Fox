@@ -5090,6 +5090,13 @@ class FoxPanel extends HTMLElement {
   guide() {
     return (
       this.section(
+        "release060",
+        "New in 0.6.0",
+        "Device actions, automation sharing and switch previews",
+        "<p>Existing gestures keep their settings. New brightness steps and holds adjust lights that are already on. Open Button Manager to choose a physical control, select multiple targets or add a Home Assistant device action.</p><p>Overview estimates the switch’s current display. Button Manager simulates the selected gesture. Use the explicit test control to run a saved gesture.</p><p>Share or import JSON in Button Manager and LED Bar Automations &amp; Notifications. Imported configurations start disabled. Create with AI generates a prompt you can review and copy to your chosen assistant.</p>",
+        true,
+      ) +
+      this.section(
         "start",
         "First steps",
         "Start with a temporary preview",
