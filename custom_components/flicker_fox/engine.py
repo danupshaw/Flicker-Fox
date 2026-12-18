@@ -13,7 +13,7 @@ from homeassistant.util import dt as dt_util
 
 from .controls import CONTROLS, compatible
 from .effects import BUILTINS, CLEAR, compose, frame, intensity, meter, pending, rgb
-from .inventory import Hardware, scan
+from .inventory import Hardware, group_members, scan
 from .protocol import LEDS, Dedup, command, event
 from .schema import check
 
@@ -451,10 +451,11 @@ class Engine(Hardware):
             if not state or state.domain != "light" or state.entity_id in visited:
                 return
             visited.add(state.entity_id)
-            members = state.attributes.get("entity_id")
-            if isinstance(members, (tuple, list)) and members:
+            members = group_members(state)
+            if members:
                 for member in members:
-                    add(self.hass.states.get(member))
+                    if isinstance(member, str):
+                        add(self.hass.states.get(member))
                 return
             if only_on and (
                 state.state != "on"

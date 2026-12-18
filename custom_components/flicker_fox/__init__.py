@@ -30,7 +30,7 @@ from .schema import (
 )
 
 DOMAIN = "flicker_fox"
-URL = "/flicker_fox_static/0.6.1/panel.js"
+URL = "/flicker_fox_static/0.6.2/panel.js"
 SERVICES = ("play_animation", "stop_animation", "show_brightness_meter")
 
 
@@ -526,7 +526,7 @@ async def async_setup_entry(hass, entry):
     await panel_custom.async_register_panel(
         hass,
         "flicker-fox",
-        "flicker-fox-panel-v061",
+        "flicker-fox-panel-v062",
         sidebar_title="Flicker Fox",
         sidebar_icon="mdi:light-switch",
         module_url=URL.replace("panel.js", "loader.js"),

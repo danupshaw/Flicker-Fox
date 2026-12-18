@@ -20,6 +20,15 @@ def ref(entry):
     return "e:" + hashlib.sha256(repr(identity).encode()).hexdigest()[:32]
 
 
+def group_members(state):
+    """Use explicit HA membership when a light integration supplies it."""
+    for attr in ("group_entities", "entity_id"):
+        members = state.attributes.get(attr)
+        if isinstance(members, (tuple, list, set, frozenset)):
+            return members
+    return None
+
+
 def scan(hass):
     devices = dr.async_get(hass)
     found = {}
@@ -80,8 +89,6 @@ def scan(hass):
         dev = devices.async_get(entry.device_id) if entry.device_id else None
         area = entry.area_id or (dev.area_id if dev else None)
         memberships = []
-        if dev:
-            memberships.append("device:" + dev.id)
         if area in areas:
             memberships.append("area:" + area)
             if areas[area].floor_id:
@@ -99,7 +106,7 @@ def scan(hass):
             name=name,
             domain=entry.domain,
             entity=entry.entity_id,
-            included=memberships,
+            included=(["device:" + dev.id] if dev else []) + memberships,
             registry=entry.id,
             group=entry.domain == "light"
             and (
@@ -107,13 +114,15 @@ def scan(hass):
                 or bool(
                     st
                     and (
-                        st.attributes.get("entity_id")
+                        group_members(st) is not None
                         or st.attributes.get("is_hue_group")
                     )
                 )
             ),
         )
         d = by_id.get(entry.device_id)
+        if d:
+            d["included"] = sorted(set(d["included"]).union(memberships))
         if not d or entry.platform != d["proto"]:
             continue
         if st and st.state not in ("unknown", "unavailable"):

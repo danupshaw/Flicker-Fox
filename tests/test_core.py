@@ -384,7 +384,11 @@ class Core(unittest.IsolatedAsyncioTestCase):
                 entity,
                 "off" if name == "off" else "on",
                 dict(
-                    entity_id=members,
+                    **(
+                        {"group_entities": members}
+                        if name == "overlap"
+                        else {"entity_id": members}
+                    ),
                     is_hue_group=True,
                     supported_color_modes=["brightness"],
                 ),
@@ -563,6 +567,46 @@ class Core(unittest.IsolatedAsyncioTestCase):
             devices["b"] = device("zha")
             self.assertEqual(len(scan(self.h)[0]), 1)
 
+    async def test_discovery_membership_includes_non_hardware_entity_overrides(self):
+        for reg in (ar, fr, lr, dr, er):
+            await reg.async_load(self.h)
+        floor = fr.async_get(self.h).async_create("Upstairs")
+        areas = ar.async_get(self.h)
+        main = areas.async_create("Corridor")
+        override = areas.async_create("Guest room", floor_id=floor.floor_id)
+        tag = lr.async_get(self.h).async_create("Secondary")
+        switch = device("zha")
+        switch.area_id = main.id
+        entity = row(eid="event.example")
+        entity.domain = "event"
+        entity.id = "example-event"
+        entity.device_id = switch.id
+        entity.platform = "zha"
+        entity.area_id = override.id
+        entity.labels = {tag.label_id}
+        registry = NS(devices={switch.id: switch}, async_get=lambda _: switch)
+        with (
+            patch.object(dr, "async_get", return_value=registry),
+            patch.object(er, "async_get", return_value=NS(entities={"a": entity})),
+        ):
+            found, resources = scan(self.h)
+            detected = next(iter(found.values()))
+            self.assertEqual(detected["hw"], {})
+            self.assertEqual(
+                set(detected["included"]),
+                {
+                    "area:" + main.id,
+                    "area:" + override.id,
+                    "floor:" + floor.floor_id,
+                    "label:" + tag.label_id,
+                },
+            )
+            self.assertNotIn("area:" + main.id, resources[ref(entity)]["included"])
+            switch.area_id = None
+            entity.area_id = None
+            entity.labels = set()
+            self.assertEqual(next(iter(scan(self.h)[0].values()))["included"], [])
+
     async def test_group_and_fixed(self):
         for x in ["area:a", "label:x", "floor:f"]:
             await self.e.lights(
@@ -709,8 +753,8 @@ class Core(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await async_setup_entry(self.h, None))
             runtime = self.h.data["flicker_fox"]
             paths = self.h.http.async_register_static_paths.call_args.args[0]
-            self.assertTrue(any(p.url_path.endswith("0.6.1/icon.png") for p in paths))
-            self.assertTrue(any(p.url_path.endswith("0.6.1/loader.js") for p in paths))
+            self.assertTrue(any(p.url_path.endswith("0.6.2/icon.png") for p in paths))
+            self.assertTrue(any(p.url_path.endswith("0.6.2/loader.js") for p in paths))
             self.assertTrue(self.h.data[DATA_PANELS]["flicker-fox"].require_admin)
             self.assertIn("flicker_fox/manage", self.h.data["websocket_api"])
             if not i:

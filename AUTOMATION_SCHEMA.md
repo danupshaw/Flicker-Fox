@@ -55,3 +55,5 @@ All targets require deliberate remapping. Placeholder identifiers use a recogniz
 Enter the request in Flicker Fox and generate the prompt. Review the version, catalog and examples before copying. Local target names and current programming are opt-in. Paste the prompt into your chosen assistant and return its JSON through the same import review. Flicker Fox makes no requests to an AI service. Review local context before sharing. Exported descriptive names and action choices may be private even when no credentials are included.
 
 Use native Home Assistant for branching, delays, loops, templates and other orchestration beyond the Flicker Fox action sequence. For example, a native automation can call a saved Flicker Fox animation.
+
+**Create with AI** uses the same schema. Select only relevant trigger, condition and action resources under **Involved devices**. Select compatible switches separately to include their device-level capabilities. Review the prompt before copying. Import each document into its intended switch, resolve references and review the disabled draft before enabling it.

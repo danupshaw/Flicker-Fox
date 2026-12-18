@@ -2,7 +2,7 @@
 
 <img src="custom_components/flicker_fox/brand/icon.png" alt="Flicker Fox detective fox icon" width="160">
 
-**Smart Switch Management and Notification Center for Home Assistant · v0.6.1**
+**Smart Switch Management and Notification Center for Home Assistant · v0.6.2**
 
 Use an Inovelli paddle to control a room of lights, display household status on individual LEDs, or welcome someone home with a short animation. The rules run locally in Home Assistant while the sidebar is closed.
 
@@ -12,27 +12,27 @@ Use an Inovelli paddle to control a room of lights, display household status on 
 - Copy a configuration between matching switches, review the targets and export a backup.
 - Review available hardware settings and temporarily restore conventional control on compatible wired loads.
 
-## New in 0.6.1
+## New in 0.6.2
 
-Update the existing integration and restart Home Assistant when convenient. Existing gestures keep their brightness settings.
+Update the existing integration and restart Home Assistant when convenient. Saved gestures, profiles, effects and Guest Mode schedules carry forward.
 
-- Brightness steps and holds process each eligible light, including known members of overlapping groups. A failed light command no longer prevents the other commands. The on-only setting skips off lights and groups without known membership.
-- Keep your place while editing. Filter switches beside the switch selector and open any of the three switch managers from Overview.
-- Review shared and independent Guest Mode schedules before applying them. Disabling Guest Mode restores the recorded switch settings.
-- Use compact buttons, synchronized numeric sliders and a compact named-color list. Color swatches are integrated into their controls.
-- Create with AI includes only the local targets you select and keeps the JSON import preview.
+- Filter switches by their Home Assistant areas, floors and labels. Draft edits stay with their original switch when a filter excludes it.
+- Add or edit multiple targets in one picker. Review the full selection, confirm with **OK**, or keep your previous selection with **Cancel**.
+- Choose a light effect shared by the selected lights. The white warmth slider shows an illustrative temperature gradient.
+- LED Manager opens with its controls collapsed. Guest Mode separates active schedules from pending changes and uses compact date and time fields.
+- Create with AI accepts involved resources and compatible Inovelli switches separately. You choose what local context the prompt includes.
 
-[Guide](https://github.com/danupshaw/Flicker-Fox/blob/v0.6.1/GUIDE.md)
+[Guide](https://github.com/danupshaw/Flicker-Fox/blob/v0.6.2/GUIDE.md)
 
 ## Installation
 
 1. Back up Home Assistant. Use Core 2025.12 or later with a supported switch already paired through Zigbee2MQTT, ZHA or Z-Wave JS.
 2. Open HACS or Marketplace, open **Custom repositories** and add `https://github.com/danupshaw/Flicker-Fox` as **Integration**.
-3. Download **Flicker Fox 0.6.1**. Restart Home Assistant when convenient.
+3. Download **Flicker Fox 0.6.2**. Restart Home Assistant when convenient.
 4. Open **Settings → Devices & services → Add integration → Flicker Fox**. Confirm setup and open the administrator sidebar. Refresh the browser once if necessary.
 5. Choose a switch and check **Hardware**. Start with a short **Animation Studio** preview. Setup does not change relay settings.
 
-For manual installation, extract the [release ZIP](https://github.com/danupshaw/Flicker-Fox/releases/tag/v0.6.1) and copy the complete `custom_components/flicker_fox` folder into the matching directory under the Home Assistant configuration folder. Continue with the restart and setup steps.
+For manual installation, extract the [release ZIP](https://github.com/danupshaw/Flicker-Fox/releases/tag/v0.6.2) and copy the complete `custom_components/flicker_fox` folder into the matching directory under the Home Assistant configuration folder. Continue with the restart and setup steps.
 
 ## Before using the switch
 

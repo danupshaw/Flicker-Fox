@@ -2,7 +2,17 @@
 
 Smart Switch Management and Notification Center for Home Assistant.
 
-**Status (2026-12-17)** · v0.6.1.
+**Status (2026-12-18)** · v0.6.2.
+
+## v0.6.2 corrective acceptance
+
+Reviewed shared standards 1.6.0 at `ac0b15d1a8a7c7b00df5b00d4ad7415c7c13938f`. The v0.6.1 release archive matches all 19 packaged files from its tag, `6c9b0f0`. No storage or interchange format change.
+
+Read-only registry inspection found two supported VZM30-SN devices with no device area or entity overrides, plus an existing Bedroom area. The earlier panel kept the previously selected switch as an extra option and checked only hardware controls for entity memberships. The backend now normalizes memberships for every enabled registry entity attached to a compatible switch. The filtered list shows only matches and leaves excluded drafts attached to their original switches.
+
+Adding a target used multi-selection while editing an individual target used a single-reference picker. Both now edit the same action target list. Result rows wrap long text independently of capsule button styling. Known group membership feeds both on-only brightness execution and meter aggregation. For fixed lighting effects, known group member capabilities narrow the choices alongside the group entity's own advertised capabilities.
+
+The populated upgrade test saved a v0.6.1 browser-generated configuration through the published backend and reopened the same Home Assistant store with v0.6.2. Configuration, two backups and a scheduled Guest Mode recovery record matched before and after. Local Home Assistant Core 2025.12.5 opened all 11 views at 375, 768 and 1440 pixels and acknowledged a panel save over WebSocket. The standalone browser fixture exercises filtering, target rows, LED Manager expansion, light capabilities, Guest Mode scheduling, portability, wheel scrolling and target taps in Chromium and WebKit. Physical iOS and Android Companion App behavior, dimming and LED feedback remain acceptance work. No production hardware operations or configuration changes.
 
 ## v0.6.1 corrective acceptance
 
