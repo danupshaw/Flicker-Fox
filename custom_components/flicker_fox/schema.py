@@ -34,7 +34,7 @@ TRIGGERS = ["status", "change", "event", "button", "enter", "leave"]
 
 BUTTON_FIELDS = "name enabled button gesture conditions actions"
 CONDITION_FIELDS = "source state op name"
-ACTION_FIELDS = "kind targets fixed brightness color kelvin transition effect step interval animation group priority timeout aggregate name leds response feedback indicator rate overrides nativeMove onlyOn service parameters"
+ACTION_FIELDS = "kind targets legacyTargets fixed brightness color kelvin transition effect step interval animation group priority timeout aggregate name leds response feedback indicator rate overrides nativeMove onlyOn service parameters"
 RULE_FIELDS = "name enabled leds group trigger source state event button gesture conditions animation overrides response priority broadcast"
 METER_FIELDS = "mode targets indicator timeout aggregate color"
 
@@ -64,13 +64,62 @@ def bound(x, lo, hi):
     check(type(x) in (int, float) and lo <= x <= hi, f"Expected {lo}–{hi}")
 
 
-def ids(items):
+AGGREGATE_REF = re.compile(r"(?:area|floor|label|device):[\w.-]+")
+
+
+def migrate_action_targets(data):
+    """Preserve old assignments, moving aggregate references out of dispatch data."""
+    config = deepcopy(data)
+    if not isinstance(config, dict):
+        return config
+    for section in ("switches", "profiles"):
+        switches = config.get(section)
+        if not isinstance(switches, dict):
+            continue
+        for switch_data in switches.values():
+            if not isinstance(switch_data, dict) or not isinstance(
+                switch_data.get("buttons"), list
+            ):
+                continue
+            for assignment in switch_data["buttons"]:
+                if not isinstance(assignment, dict) or not isinstance(
+                    assignment.get("actions"), list
+                ):
+                    continue
+                for action_data in assignment["actions"]:
+                    if not isinstance(action_data, dict) or not isinstance(
+                        action_data.get("targets"), list
+                    ):
+                        continue
+                    targets = action_data["targets"]
+                    legacy = [
+                        ref
+                        for ref in targets
+                        if isinstance(ref, str) and AGGREGATE_REF.fullmatch(ref)
+                    ]
+                    if legacy:
+                        blocked = action_data.get("legacyTargets", [])
+                        check(isinstance(blocked, list), "Invalid previous targets")
+                        action_data["legacyTargets"] = list(
+                            dict.fromkeys([*blocked, *legacy])
+                        )
+                        action_data["targets"] = [
+                            ref for ref in targets if ref not in legacy
+                        ]
+    return config
+
+
+def ids(items, *, entities_only=False):
     check(isinstance(items, list) and len(items) <= 256)
     for index, item in enumerate(items, 1):
         check(
             isinstance(item, str)
             and re.fullmatch(r"(?:e|area|floor|label|device):[\w.-]+", item),
             f"Target {index} is missing or invalid. Choose a resource or remove this target.",
+        )
+        check(
+            not entities_only or item.startswith("e:"),
+            f"Target {index} must be one Home Assistant entity. Choose the entity by its ID.",
         )
 
 
@@ -267,12 +316,18 @@ def switch(s, library):
             check(type(a.get("fixed", False)) is bool)
             check(a.get("step", 1) != 0, "Step cannot be zero")
             try:
-                ids(a.get("targets", []))
+                ids(a.get("targets", []), entities_only=True)
+                legacy = a.get("legacyTargets", [])
+                ids(legacy)
+                check(
+                    all(AGGREGATE_REF.fullmatch(ref) for ref in legacy),
+                    "Invalid previous aggregate target",
+                )
             except ValueError as exc:
                 raise ValueError(f"Action {ai} · {a.get('name', k)} · {exc}") from exc
             if k not in ("play", "stop", "vacation", "led", "local"):
                 check(
-                    a.get("targets"),
+                    a.get("targets") or a.get("legacyTargets"),
                     f"Action {ai} · {a.get('name', k)} · choose a target",
                 )
             if k == "vacation":
@@ -449,7 +504,9 @@ def exchange_contract():
         permitted_fields=dict(
             assignment=BUTTON_FIELDS.split(),
             condition=CONDITION_FIELDS.split(),
-            action=ACTION_FIELDS.split(),
+            action=[
+                field for field in ACTION_FIELDS.split() if field != "legacyTargets"
+            ],
             rule=RULE_FIELDS.split(),
             meter=METER_FIELDS.split(),
         ),
@@ -460,6 +517,7 @@ def exchange_contract():
         condition_operators=["is", "is not", "above", "below"],
         led_effects=BAR[:-1],
         individual_effects=PIXEL[:-1],
+        action_target_prefixes=["e:"],
         reference_prefixes=["e:", "device:", "area:", "floor:", "label:"],
         envelope_fields=[
             "format",
@@ -507,15 +565,19 @@ def validate_exchange(data, model, library):
     )
     if "meter" in data:
         source["meter"] = data["meter"]
-    validate(
-        EMPTY
-        | {
-            "switches": {"import": source},
-            "animations": library | data.get("animations", {}),
-        }
-    )
+    source = validate(
+        migrate_action_targets(
+            EMPTY
+            | {
+                "switches": {"import": source},
+                "animations": library | data.get("animations", {}),
+            }
+        )
+    )["switches"]["import"]
     check(
         bool(source["buttons"] or source["rules"]),
         "Include at least one assignment or notification",
     )
-    return deepcopy(data)
+    return deepcopy(data) | (
+        {"buttons": source["buttons"]} if "buttons" in data else {}
+    )

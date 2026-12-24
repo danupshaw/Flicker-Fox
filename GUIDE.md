@@ -1,4 +1,4 @@
-# Flicker Fox 0.6.1 · setup and recovery
+# Flicker Fox 0.6.3 · setup and recovery
 
 Follow the [installation steps](README.md#installation) first. The integration uses the existing Home Assistant connection to each switch. It does not replace firmware, pair devices or change wiring parameters during discovery.
 
@@ -15,7 +15,7 @@ Actual event and effect delivery depends on firmware, discovery and controller s
 
 ## Upgrading and navigation
 
-Keep the existing integration entry. An upgrade archives the previous nonempty configuration once. Import accepts portable file versions 1–4. A profile copies the meter, stable target references and animation overrides. Shared animation definitions travel in the animation library. Active Guest Mode transactions and schedules stay with the physical switch on the originating server.
+Keep the existing integration entry. Upgrading a configuration that used aggregate action targets creates a pre-upgrade backup. Import accepts portable file versions 1–4. A profile copies the meter, stable target references and animation overrides. Shared animation definitions travel in the animation library. Active Guest Mode transactions and schedules stay with the physical switch on the originating server.
 
 The entire panel scrolls. Open target selectors have their own scrollable results. **Filter the switch list** narrows the dropdown by area, floor or label. Registry changes trigger discovery automatically. Appearance changes the panel theme only.
 
@@ -23,7 +23,7 @@ The detective fox ships in the integration's [local branding folder](custom_comp
 
 ## First rule
 
-In **Button Manager**, choose the physical button and gesture. A check marks a configured gesture. Switching tabs keeps edits until you save or discard the draft. Existing assignments appear in place, including multiple rules on one gesture. Name conditions and actions, then collapse them to review the summaries. Add an LED response or animation directly here. Search by friendly name or entity ID and narrow by type. Choose a light or a native light group. Add targets for more lights, an area, floor, label or device. For example, use an upper double tap to apply a reading preset and a lower double tap to turn off a different set of lights. A normal tap may still operate the relay. Review the load before pressing a paddle.
+In **Button Manager**, choose the physical button and gesture. A check marks a configured gesture. Switching tabs keeps edits until you save or discard the draft. Existing assignments appear in place, including multiple rules on one gesture. Name conditions and actions, then collapse them to review the summaries. Add an LED response or animation directly here. Search by friendly name or entity ID and narrow by type. Choose a light or a native light group. Add each intended entity separately. Use a device, area, floor or label to filter the list. For example, use an upper double tap to apply a reading preset and a lower double tap to turn off a different set of lights. A normal tap may still operate the relay. Review the load before pressing a paddle.
 
 - **Turn on** keeps existing settings unless you select fixed values. **Apply** sends values even to lights already on. **Toggle** turns all selected targets off if any are on. Otherwise it turns them all on.
 - Choose brightness, Kelvin, color, transition or an available effect. Kelvin takes precedence when supported. Unsupported fields are skipped. Use a script for action data outside the guided choices.
@@ -38,13 +38,19 @@ Upper, lower and favorites support single through five taps, held and release wh
 
 Select a paddle or Favorites in the illustration or dropdown. The nearby LED strip simulates the selected gesture, including conditions represented as a preview. Use **Test saved gesture** for actual execution. Overview refreshes its LED depiction from Home Assistant's known commands and available default parameters. Treat it as an estimate. An externally originated display with no feedback can remain unknown.
 
-Use **Add target** or **Edit targets** to review the action’s full list. Choose several targets and select **OK**. The selected count and list stay visible across filters. Scroll the selected list for more items, remove individual items, or use **Clear all** to start again. **Cancel** keeps your previous targets. A device with several controls is best targeted through the intended entity. For general on, off or toggle commands, Lights is the initial filter. Change the filter to see other supported entities. Use **Home Assistant device action** for speed, position, playback, volume, temperature, operating mode or other actions registered in the supported catalog. The editor shows compatible entities and uses their supported options and limits. Review locks and other physical actions before enabling. Complex sequences can run through an existing Home Assistant script.
+Use **Add target** or **Edit targets** to review the action’s full list. Choose several targets and select **OK**. The selected count and list stay visible across filters. Scroll the selected list for more items, remove individual items, or use **Clear all** to start again. **Cancel** keeps your previous targets. The picker shows the friendly name, domain and entity ID. Each selection addresses one entity, including any native group entity you choose. Home Assistant handles the members of a native group. For general on, off or toggle commands, Lights is the initial filter. Change the filter to see other supported entities. Use **Home Assistant device action** for speed, position, playback, volume, temperature, operating mode or other actions registered in the supported catalog. The editor shows compatible entities and uses their supported options and limits. Review locks and other physical actions before enabling. Complex sequences can run through an existing Home Assistant script.
 
-**Only adjust lights that are on** is on for newly created step and hold actions. Existing settings retain their behavior. The action follows reported group membership and skips off and unavailable members. Groups without known membership are skipped when identifiable as groups. Each repeat rechecks which members are on. A failed or unavailable light does not stop other eligible targets. If a group does not report membership, select the individual lights directly. The held gesture and meter use the same dimmable target set. The meter reflects eligible members and stays quiet if none qualify. Turn off onboard movement for this mode.
+**Only adjust lights that are on** starts enabled for new step and hold actions. It skips off lights and native groups so group commands cannot wake off members. Select the individual lights for this mode. To dim a whole native group, select its group entity and turn this option off. Each repeat rechecks the selected entities. An unresolved, unavailable or incompatible target blocks the action. The brightness meter stays quiet when no selected entity qualifies.
 
 Disabled gestures and notifications stay visible. Saving an edited disabled gesture offers **Enable and save**, **Save as disabled** or **Cancel**. Guest Mode pauses enabled rules separately and remains active until restored.
 
 Use the funnel beside the switch selector to filter by area, floor or label. Flicker Fox uses the Home Assistant device assignment and enabled entity overrides. Floors come from their assigned areas. An unassigned switch appears in the unfiltered list. If the current switch is excluded, its draft stays with it. Use the crossed-out funnel to clear the filter and return to the prior switch if you have not selected another one. Overview links directly to Button Manager, LED Manager and Hardware Manager.
+
+## Review paused targets after upgrading
+
+Open **Button Manager**, choose the switch, and look for gestures marked **Review targets**. Open the paused action to see its previous device, area, floor or label references. Choose **Review targets**, select the intended entities by ID, and confirm with **OK**. Save the assignment. A gesture can still run its other actions while an affected action is paused. A pre-upgrade snapshot is available in **Backup & Restore**.
+
+Old profiles, automations and restored backups follow the same rules. Affected actions keep their previous references for review. After applying a profile or restoring a draft, use Button Manager to resolve its paused actions before testing the gesture. Automation import also adds assignments disabled for review.
 
 ## Color controls
 
@@ -168,8 +174,10 @@ Check for 0.6.1 at the bottom after restarting and reloading the app. If scrolli
 
 ## Physical acceptance checklist
 
-1. Confirm v0.6.2 and the header icon. Try scrolling near the edges, over expanded hardware settings and in a long search list on desktop and phone.
+1. Confirm v0.6.3 and the header icon. Try scrolling near the edges, over expanded hardware settings and in a long search list on desktop and phone.
 2. Select a known dimmable group in any-source mode. Compare HA readings near 1%, 5%, 10% and 50% with the display. Check a paddle hold, external adjustment and restoration. Compare upper-segment glow against Individual LED Testing.
 3. Rename an assigned custom animation and override one setting on one gesture. Verify the other assignment still uses Studio defaults.
 4. During a safe window on a suitable wired load, check a short scheduled Guest Mode session with all panels closed. Confirm physical settings and prior rule states afterward.
 5. Assign two independently controlled lights or groups to one gesture. Leave at least one member off. With **Only adjust lights that are on** selected, try both step directions and holds. Turn one participating light off from another control during a hold. Check that the remaining lights respond, off lights stay off and the meter lingers before restoring normal LEDs.
+
+6. Review any paused assignments. For a switch that controls a multifunction device, test the upper and lower paddles separately and check that only the chosen light changes. Try a native light group assignment separately if you use one.

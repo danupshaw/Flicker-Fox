@@ -1,11 +1,9 @@
-# Flicker Fox v0.6.2
+# Flicker Fox v0.6.3
 
-Update the existing integration and restart Home Assistant when convenient. Saved gestures, profiles, effects and Guest Mode schedules carry forward.
+Update to v0.6.3 and restart Home Assistant. Open **Button Manager** and look for **Review targets**. Choose the intended entities by their entity IDs, confirm the selection and save.
 
-- Filter switches by their Home Assistant areas, floors and labels. Draft edits stay with their original switch when a filter excludes it.
-- Add or edit multiple targets in one picker. Review the full selection, confirm with **OK**, or keep your previous selection with **Cancel**.
-- Choose a light effect shared by the selected lights. The white warmth slider shows an illustrative temperature gradient.
-- LED Manager opens with its controls collapsed. Guest Mode separates active schedules from pending changes and uses compact date and time fields.
-- Create with AI accepts involved resources and compatible Inovelli switches separately. You choose what local context the prompt includes.
+- Each action addresses the Home Assistant entities you explicitly select. Devices, areas, floors and labels are picker filters. Native group entities receive commands at their own entity IDs.
+- The upgrade saves a recoverable backup and pauses actions that previously used aggregate targets. The original targets remain visible for review. Other actions on the same gesture can still run.
+- **Only adjust lights that are on** skips native groups to protect off members. Select individual lights for this mode.
 
-[Guide](https://github.com/danupshaw/Flicker-Fox/blob/v0.6.2/GUIDE.md)
+[Guide](https://github.com/danupshaw/Flicker-Fox/blob/v0.6.3/GUIDE.md)

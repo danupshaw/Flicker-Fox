@@ -18,6 +18,7 @@ from .protocol import BAR, LEDS, PIXEL, BUTTONS, GESTURES
 from .schema import (
     EMPTY,
     exchange_contract,
+    migrate_action_targets,
     validate_exchange,
     check,
     effect,
@@ -30,7 +31,7 @@ from .schema import (
 )
 
 DOMAIN = "flicker_fox"
-URL = "/flicker_fox_static/0.6.2/panel.js"
+URL = "/flicker_fox_static/0.6.3/panel.js"
 SERVICES = ("play_animation", "stop_animation", "show_brightness_meter")
 
 
@@ -334,7 +335,11 @@ async def operation(e, p):
                 history(e.db)[p["index"]]["at"] == p["at"],
                 "Backup changed. Refresh first.",
             )
-        new = p["config"] if op == "save" else e.db["backups"][p.get("index", 0)]
+        new = (
+            p["config"]
+            if op == "save"
+            else migrate_action_targets(e.db["backups"][p.get("index", 0)])
+        )
         for k, s in new["switches"].items():
             if k in e.devices:
                 check(e.devices[k]["model"] == s["model"], "Model mismatch")
@@ -376,6 +381,8 @@ async def operation(e, p):
     if op == "validate":
         validate(p["config"])
         return True
+    if op == "prepare_restore":
+        return validate(migrate_action_targets(p["config"]))
     if op in ("hardware", "vacation", "keep"):
         check(p.get("confirmed") is True, "Review electrical changes")
         result = {}
@@ -499,10 +506,16 @@ async def async_setup_entry(hass, entry):
     db = await store.async_load()
     if db is None:
         db = dict(config=EMPTY, revision=0, backups=[], vacation={})
-    validate(db["config"])
-    if db.get("format", 1) < 4:
-        if db["revision"] or db["config"] != EMPTY:
-            archive(db, db["config"], "Before 0.4.0 upgrade")
+    original = db["config"]
+    migrated = migrate_action_targets(original)
+    validate(migrated)
+    if migrated != original or db.get("format", 1) < 4:
+        if migrated != original:
+            archive(db, original, "Before entity-only targeting upgrade")
+            db["config"] = migrated
+            db["revision"] += 1
+        elif db["revision"] or original != EMPTY:
+            archive(db, original, "Before 0.4.0 upgrade")
         db["format"] = 4
         await store.async_save(db)
     if not hass.data.get(DOMAIN + "_registered"):
@@ -526,7 +539,7 @@ async def async_setup_entry(hass, entry):
     await panel_custom.async_register_panel(
         hass,
         "flicker-fox",
-        "flicker-fox-panel-v062",
+        "flicker-fox-panel-v063",
         sidebar_title="Flicker Fox",
         sidebar_icon="mdi:light-switch",
         module_url=URL.replace("panel.js", "loader.js"),

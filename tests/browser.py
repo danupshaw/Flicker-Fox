@@ -19,7 +19,7 @@ with sync_playwright() as p:
     page.route(
         "http://fixture.test/",
         lambda route: route.fulfill(
-            body="<style>body{margin:0}ha-panel-custom{display:block}</style><ha-panel-custom><flicker-fox-panel-v062></flicker-fox-panel-v062></ha-panel-custom>",
+            body="<style>body{margin:0}ha-panel-custom{display:block}</style><ha-panel-custom><flicker-fox-panel-v063></flicker-fox-panel-v063></ha-panel-custom>",
             content_type="text/html",
         ),
     )
@@ -29,29 +29,29 @@ with sync_playwright() as p:
         == Path("artwork/icons/02-retro-gadget-detective.png").read_bytes()
     )
     page.route(
-        "**/flicker_fox_static/0.6.2/icon.png",
+        "**/flicker_fox_static/0.6.3/icon.png",
         lambda route: route.fulfill(path=str(icon)),
     )
     page.goto("http://fixture.test/")
     page.route(
-        "**/flicker_fox_static/0.6.2/panel.js",
+        "**/flicker_fox_static/0.6.3/panel.js",
         lambda r: r.fulfill(path="custom_components/flicker_fox/panel.js"),
     )
     page.evaluate(
         "customElements.define('flicker-fox-panel',class extends HTMLElement {})"
     )
     page.route(
-        "**/flicker_fox_static/0.6.2/loader.js",
+        "**/flicker_fox_static/0.6.3/loader.js",
         lambda r: r.fulfill(path="custom_components/flicker_fox/loader.js"),
     )
     page.evaluate(
         "customElements.define('flicker-fox-panel-v040',class extends HTMLElement {});customElements.define('flicker-fox-panel-v041',class extends HTMLElement {})"
     )
     page.add_script_tag(
-        url="http://fixture.test/flicker_fox_static/0.6.2/loader.js", type="module"
+        url="http://fixture.test/flicker_fox_static/0.6.3/loader.js", type="module"
     )
     page.evaluate("""()=>{
- window.loader=document.querySelector('flicker-fox-panel-v062')
+ window.loader=document.querySelector('flicker-fox-panel-v063')
  window.data={config:{switches:{},settings:{},profiles:{},animations:{},theme:{}},devices:{d:{name:'Reading room',model:'VZM30-SN',firmware:'1.03',proto:'mqtt',ready:true,online:true,hw:{smartbulbmode:{title:'Smart bulb mode',domain:'select',writable:true,ref:'e:s',value:'Disabled',options:['Disabled','Smart Bulb Mode']}}}},resources:{'e:a':{name:'Table lamps',entity:'light.table',domain:'light'}},bar:['solid','pulse'],pixel:['solid'],builtins:{'KITT Scanner':{effect:'scanner',color:'#ff0000',level:80,speed:1,seconds:10}},revision:0,backups:0,vacation:{},log:[]}
  loader.hass={connection:{},states:{},themes:{darkMode:false},callWS:async({payload:p})=>{if(p.op==='get')return data;if(p.op==='save'){data.config=structuredClone(p.config);data.revision++;return data}}}
  }""")
@@ -154,14 +154,56 @@ with sync_playwright() as p:
     data.resources["e:a"].included=["device:d","device:multi"]
     data.resources["e:b"]={domain:"light",entity:"light.second",name:"Table lamps",included:["device:multi"]}
     data.resources["e:g"]={domain:"light",group:true,entity:"light.group",name:"Reading group"}
-    data.resources["label:none"]={domain:"label",name:"Unused"}
+    data.resources["label:none"]={domain:"label",name:"Table lamps"}
+    data.resources["e:a"].included.push("label:none")
+    fox.s.buttons[0].actions[0].legacyTargets=["label:none"]
+    fox.s.buttons[0].actions[0].targets=[]
+    fox.draw()
     }""")
-    page.get_by_text("Add target", exact=True).click()
+    assert page.get_by_text("Action paused · review targets", exact=True).is_visible()
+    assert (
+        "label:none" in page.get_by_text("Previous targets:", exact=False).inner_text()
+    )
+    page.get_by_role("button", name="Review targets", exact=True).click()
     assert page.locator("dialog").bounding_box()["width"] >= 350
-    assert page.locator(".results button").count() == 4
+    assert page.locator(".results button").count() == 3
+    assert page.get_by_text("0 selected", exact=True).is_visible()
+    organization = page.get_by_label("Device, area, floor or label", exact=True)
+    organization.select_option("label:none")
+    assert page.locator(".result-row").count() == 1
+    assert "light.table" in page.locator(".result-row").first.inner_text()
+    organization.select_option("")
     page.get_by_label("Resource type").select_option("Light group")
     assert page.locator(".results button").count() == 1
     page.get_by_text("Cancel", exact=True).click()
+    assert page.evaluate(
+        "fox.s.buttons[0].actions[0].legacyTargets[0] === 'label:none'"
+    )
+    page.get_by_role("button", name="Review targets", exact=True).click()
+    page.get_by_label("Search", exact=True).fill("light.table")
+    page.locator(".result-row").first.click()
+    page.get_by_role("button", name="OK", exact=True).click()
+    page.get_by_text("Save changes", exact=False).click()
+    page.wait_for_function("!fox.dirty")
+    assert page.evaluate("""()=>{
+      const action=data.config.switches.d.buttons[0].actions[0];
+      return JSON.stringify(action.targets)==='["e:a"]'&&!action.legacyTargets;
+    }""")
+    page.evaluate("fox.load()")
+    assert (
+        page.locator("summary")
+        .filter(has_text="Target 1 — Table lamps")
+        .first.get_by_text("light.table", exact=True)
+        .count()
+    )
+    page.locator("summary").filter(has_text="Target 1 — Table lamps").first.evaluate(
+        "el=>el.parentElement.open=true"
+    )
+    assert (
+        page.locator(".target-id")
+        .get_by_text("light.table", exact=True)
+        .first.is_visible()
+    )
     page.evaluate("data.resources['e:a'].name='Renamed lamps';fox.draw()")
     assert page.get_by_text("Target 1 — Renamed lamps", exact=False).count()
     page.get_by_label("Action name").fill("Lights on")
@@ -206,7 +248,7 @@ with sync_playwright() as p:
     page.get_by_label("Color", exact=True).fill("#0055ff")
     page.get_by_label("Duration · seconds", exact=True).fill("12")
     page.get_by_text("Save changes", exact=False).click()
-    page.wait_for_function("data.revision===3")
+    page.wait_for_function("data.revision===4")
     assert page.evaluate("data.config.animations['Red dusk'].color") == "#0055ff"
     assert page.evaluate("data.builtins['Power Down'].color") == "#ff0000"
     page.evaluate("fox.go(2)")
@@ -223,13 +265,13 @@ with sync_playwright() as p:
     page.once("dialog", lambda d: d.accept("Working profile"))
     page.locator("button").filter(has_text="Save device as preset").click()
     page.get_by_text("Save changes", exact=False).click()
-    page.wait_for_function("data.revision===4")
+    page.wait_for_function("data.revision===5")
     page.evaluate("fox.go(8)")
     with page.expect_download() as down:
         page.get_by_text("Export all").click()
     down.value.save_as("/tmp/flicker.json")
     obj = json.loads(Path("/tmp/flicker.json").read_text())
-    assert obj["schema"] == 4 and obj["version"] == "0.6.2"
+    assert obj["schema"] == 4 and obj["version"] == "0.6.3"
     assert (
         obj["data"]["profiles"]["Working profile"]["buttons"][0]["actions"][0]["name"]
         == "Lights on"
@@ -666,7 +708,7 @@ with sync_playwright() as p:
     page.get_by_text("Generate prompt", exact=True).click()
     prompt = page.get_by_label("Review prompt").input_value()
     assert (
-        "v0.6.2" in prompt and '"onlyOn":true' in prompt and "Table lamps" not in prompt
+        "v0.6.3" in prompt and '"onlyOn":true' in prompt and "Table lamps" not in prompt
     )
     page.get_by_text("Involved devices · 0", exact=True).click()
     page.get_by_label("Search", exact=True).fill("light.table")
@@ -720,7 +762,7 @@ with sync_playwright() as p:
         tab.route(
             "http://fixture.test/",
             lambda r: r.fulfill(
-                body="""<flicker-fox-panel-v062></flicker-fox-panel-v062><script type="module" src="/loader.js"></script>""",
+                body="""<flicker-fox-panel-v063></flicker-fox-panel-v063><script type="module" src="/loader.js"></script>""",
                 content_type="text/html",
             ),
         )
@@ -740,19 +782,19 @@ with sync_playwright() as p:
         tab.route("**/panel.js", bundle)
         tab.goto("http://fixture.test/")
         tab.evaluate(
-            """f=>document.querySelector('flicker-fox-panel-v062').hass={callWS:async()=>{if(f==='socket')throw Error('private detail');return {devices:{},config:null}}}""",
+            """f=>document.querySelector('flicker-fox-panel-v063').hass={callWS:async()=>{if(f==='socket')throw Error('private detail');return {devices:{},config:null}}}""",
             failure,
         )
         notice = tab.get_by_role("alert")
-        assert "0.6.2 failed to load" in notice.inner_text()
+        assert "0.6.3 failed to load" in notice.inner_text()
         assert "private detail" not in notice.inner_text()
         assert tab.get_by_role("button", name="Reload panel").is_visible()
         if failure == "asset":
             failure = "ok"
             tab.get_by_role("button", name="Reload panel").click()
-            tab.wait_for_selector("flicker-fox-content-v062", state="attached")
+            tab.wait_for_selector("flicker-fox-content-v063", state="attached")
             tab.evaluate(
-                "document.querySelector('flicker-fox-panel-v062').hass={connection:{},callWS:async()=>({devices:{},config:{switches:{}}})}"
+                "document.querySelector('flicker-fox-panel-v063').hass={connection:{},callWS:async()=>({devices:{},config:{switches:{}}})}"
             )
             tab.wait_for_selector("h1")
         tab.close()

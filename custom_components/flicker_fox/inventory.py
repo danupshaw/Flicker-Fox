@@ -108,6 +108,7 @@ def scan(hass):
             entity=entry.entity_id,
             included=(["device:" + dev.id] if dev else []) + memberships,
             registry=entry.id,
+            category=getattr(entry, "entity_category", None),
             group=entry.domain == "light"
             and (
                 entry.platform == "group"
@@ -155,14 +156,21 @@ def scan(hass):
 
 
 class Hardware:
-    def value(self, ref):
-        resource = self.resources.get(ref, {})
-        eid = resource.get("entity")
+    def entry(self, key):
+        registry_id = self.resources.get(key, {}).get("registry")
+        if registry_id:
+            entry = er.async_get(self.hass).async_get(registry_id)
+            if entry and not entry.disabled_by and ref(entry) == key:
+                return entry
+        return None
+
+    def value(self, key):
+        resource = self.resources.get(key, {})
         if resource.get("registry"):
-            entry = er.async_get(self.hass).async_get(resource["registry"])
-            if not entry or entry.disabled_by:
-                return None
-            eid = entry.entity_id
+            entry = self.entry(key)
+            eid = entry.entity_id if entry else None
+        else:
+            eid = resource.get("entity")
         return self.hass.states.get(eid) if eid else None
 
     def describe(self, d):

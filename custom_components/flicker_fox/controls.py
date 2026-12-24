@@ -62,11 +62,18 @@ CONTROLS.update(
 )
 
 
+def available(state):
+    # These entities can report no state until their first activation.
+    return state.state != "unavailable" and (
+        state.state != "unknown" or state.domain in ("scene", "button", "input_button")
+    )
+
+
 def supports(state, spec):
     return bool(
         state
         and state.domain == spec["domain"]
-        and state.state not in ("unknown", "unavailable")
+        and available(state)
         and (
             not spec["feature"]
             or state.attributes.get("supported_features", 0) & spec["feature"]

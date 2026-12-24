@@ -987,7 +987,14 @@ class FoxPanel extends HTMLElement {
       (k ? "Missing · " + k : "Choose a resource")
     );
   }
-  browse(domain, org, select, choices = null, initial = null, heading = null) {
+  browse(
+    domain,
+    filters,
+    select,
+    choices = null,
+    initial = null,
+    heading = null,
+  ) {
     const dialog = document.createElement("dialog");
     dialog.innerHTML =
       '<div class="row"><h2>Choose a target</h2><button>Cancel</button></div><label>Search<input type="search" placeholder="Name or entity ID"></label><label>Resource type<select><option value="">All relevant types</option></select></label><div class="results"></div>';
@@ -1027,15 +1034,18 @@ class FoxPanel extends HTMLElement {
       entries = Object.entries(r);
     let organization = null;
     if (
-      selected &&
+      (selected || filters) &&
       (!choices || choices.some(({ key }) => Object.hasOwn(r, key)))
     ) {
       const label = document.createElement("label");
-      label.textContent = "Area, floor or label";
+      label.textContent = "Device, area, floor or label";
       organization = document.createElement("select");
+      organization.setAttribute("aria-label", label.textContent);
       organization.add(new Option("All locations", ""));
       for (const [id, row] of entries
-        .filter(([, v]) => ["area", "floor", "label"].includes(v.domain))
+        .filter(([, v]) =>
+          ["device", "area", "floor", "label"].includes(v.domain),
+        )
         .sort((a, b) => a[1].name.localeCompare(b[1].name))) {
         organization.add(new Option(row.name + " · " + title(row.domain), id));
       }
@@ -1044,40 +1054,38 @@ class FoxPanel extends HTMLElement {
         results.before(label);
       }
     }
-    const basic = domain.startsWith("!") ? domain.slice(1) : null;
-    const match = (v) =>
-      basic
-        ? !!this.data.controls?.[v.domain + "." + basic] &&
-          (!this.data.controls[v.domain + "." + basic].feature ||
-            (this.h.states[v.entity]?.attributes?.supported_features || 0) &
-              this.data.controls[v.domain + "." + basic].feature)
-        : domain
-          ? v.domain === domain
-          : false;
-    const membership = new Map();
-    if (org)
-      for (const [, v] of entries)
-        if (match(v))
-          for (const key of v.included || [])
-            membership.set(key, (membership.get(key) || 0) + 1);
+    const command = domain.startsWith("!") ? domain.slice(1) : "";
+    const basic = command && !command.includes(".");
     const items =
       choices ||
       entries.flatMap(([key, v]) => {
-        const type = v.group ? "Light group" : title(v.domain);
-        const direct = domain ? match(v) : key.startsWith("e:");
-        if (
-          !direct &&
-          (!membership.has(key) ||
-            (v.domain === "device" && membership.get(key) === 1))
-        )
-          return [];
+        if (!key.startsWith("e:") || !v.entity) return [];
+        const state = this.h.states[v.entity];
+        if (command) {
+          const service = basic ? v.domain + "." + command : command;
+          const spec = this.data.controls?.[service];
+          if (
+            !spec ||
+            spec.domain !== v.domain ||
+            state?.state === "unavailable" ||
+            (state?.state === "unknown" &&
+              !["scene", "button", "input_button"].includes(v.domain)) ||
+            (spec.feature &&
+              !(state?.attributes?.supported_features & spec.feature)) ||
+            (["turn_on", "turn_off", "toggle"].includes(
+              service.split(".")[1],
+            ) &&
+              ["config", "diagnostic"].includes(v.category))
+          )
+            return [];
+        } else if (domain && v.domain !== domain) return [];
         return [
           {
             key,
             name: this.resource(key),
-            type,
-            detail: v.entity || key,
-            rank: direct ? 0 : 1,
+            type: v.group ? "Light group" : title(v.domain),
+            detail: v.entity,
+            rank: 0,
           },
         ];
       });
@@ -1102,9 +1110,12 @@ class FoxPanel extends HTMLElement {
             name +
             " · " +
             (item?.type || title(r[id]?.domain || "missing")) +
+            " · " +
+            (item?.detail || r[id]?.entity || String(id)) +
             " ×";
           remove.title = item?.detail || r[id]?.entity || String(id);
           remove.setAttribute("aria-label", "Remove " + name);
+          remove.setAttribute("aria-description", remove.title);
           remove.onclick = () => {
             selected.delete(id);
             for (const row of results.querySelectorAll("[aria-pressed]")) {
@@ -1208,6 +1219,8 @@ class FoxPanel extends HTMLElement {
         group,
         (ids) => {
           a.targets = ids;
+          if (ids.length && ids.every((id) => id.startsWith("e:")))
+            delete a.legacyTargets;
           this.mark();
           this.draw();
         },
@@ -1215,19 +1228,39 @@ class FoxPanel extends HTMLElement {
         list,
       );
     return (
+      (a.legacyTargets?.length
+        ? '<div class="card"><strong class="warn">Action paused · review targets</strong><p>Previous targets: ' +
+          esc(
+            a.legacyTargets
+              .map((ref) => this.resource(ref) + " (" + ref + ")")
+              .join(", "),
+          ) +
+          "</p><p>Choose and confirm the intended entities, then save.</p></div>"
+        : "") +
       list
         .map((v, i) =>
           this.section(
             base + i,
             "Target " + (i + 1) + " — " + this.resource(v),
             this.data.resources[v]?.entity || v,
-            this.btn("Edit targets", manage) +
+            '<p class="target-id">' +
+              esc(this.data.resources[v]?.entity || v) +
+              "</p>" +
+              this.btn("Edit targets", manage) +
               this.remove("Delete target", this.resource(v), () =>
                 list.splice(i, 1),
               ),
           ),
         )
-        .join("") + this.btn("Add target", manage)
+        .join("") +
+      this.btn(
+        a.legacyTargets?.length
+          ? "Review targets"
+          : a.kind === "service"
+            ? "Select action targets"
+            : "Add target",
+        manage,
+      )
     );
   }
 
@@ -1351,6 +1384,7 @@ class FoxPanel extends HTMLElement {
   }
   describeAction(a) {
     return [
+      a.legacyTargets?.length ? "Review targets" : "",
       this.kinds[this.kind(a)],
       this.library[a.animation]?.title || a.animation || a.response?.effect,
       a.group || a.leds?.join(", "),
@@ -1412,44 +1446,7 @@ class FoxPanel extends HTMLElement {
     const description =
       this.h.services?.[domainName]?.[actionName]?.description;
     if (description) body += "<p>" + esc(description) + "</p>";
-    const items = Object.entries(this.data.resources)
-      .filter(([id, r]) => {
-        const state = this.h.states[r.entity];
-        return (
-          r.domain === spec.domain &&
-          state &&
-          !["unavailable", "unknown"].includes(state.state) &&
-          (!spec.feature ||
-            (state.attributes.supported_features || 0) & spec.feature)
-        );
-      })
-      .map(([key, r]) => ({
-        key,
-        name: this.resource(key),
-        type: title(r.domain),
-        detail: r.entity,
-        rank: 0,
-      }));
-    body +=
-      "<p>" +
-      esc(
-        (a.targets || []).map((ref) => this.resource(ref)).join(", ") ||
-          "No targets selected",
-      ) +
-      "</p>" +
-      this.btn("Select action targets", () =>
-        this.browse(
-          spec.domain,
-          false,
-          (ids) => {
-            a.targets = ids;
-            this.mark();
-            this.draw();
-          },
-          items,
-          a.targets || [],
-        ),
-      );
+    body += this.targets(a, "!" + a.service);
     a.parameters ??= {};
     for (const [key, [kind, lo, hi]] of Object.entries(spec.parameters)) {
       if (kind === "option") {
@@ -1557,6 +1554,23 @@ class FoxPanel extends HTMLElement {
             next.response = blank();
             next.leds = [...all];
           }
+          if (
+            a.legacyTargets &&
+            [
+              "on",
+              "off",
+              "apply",
+              "toggle",
+              "step",
+              "hold",
+              "scene",
+              "automation",
+              "script",
+              "press",
+              "service",
+            ].includes(type)
+          )
+            next.legacyTargets = a.legacyTargets;
           list[i] = next;
           this.mark();
           this.draw();
@@ -1570,7 +1584,9 @@ class FoxPanel extends HTMLElement {
         basic && this.data.controls
           ? "!" + { on: "turn_on", off: "turn_off", toggle: "toggle" }[k]
           : light
-            ? "light"
+            ? this.data.controls?.["light.turn_on"]
+              ? "!light.turn_on"
+              : "light"
             : k === "press"
               ? "button"
               : k,
@@ -1585,14 +1601,9 @@ class FoxPanel extends HTMLElement {
       );
     if (k === "apply" || a.fixed) {
       const targets = new Set(a.targets || []);
-      const lightEntities = Object.entries(this.data.resources)
-        .filter(
-          ([id, resource]) =>
-            resource.domain === "light" &&
-            (targets.has(id) ||
-              resource.included?.some((key) => targets.has(key))),
-        )
-        .map(([, resource]) => resource.entity);
+      const lightEntities = [...targets].map(
+        (id) => this.data.resources[id]?.entity,
+      );
       const capabilityStates = new Map();
       const collect = (entity) => {
         if (!entity || capabilityStates.has(entity)) return;
@@ -1674,7 +1685,7 @@ class FoxPanel extends HTMLElement {
             },
           },
         ) +
-        "<p>Groups need known membership. Off or unresolved lights are skipped.</p>";
+        "<p>This mode skips off lights and native groups. Select individual lights to adjust only the ones already on.</p>";
       const amt = { amount: Math.abs(a.step ?? 5) };
       if (k === "step") {
         const id = this.bind((el) => {
@@ -2148,6 +2159,11 @@ class FoxPanel extends HTMLElement {
         ].filter((r) => r.button === button && r.gesture === k);
         return this.btn(
           v +
+            (actions.some((x) =>
+              x.actions?.some((a) => a.legacyTargets?.length),
+            )
+              ? " · Review targets"
+              : "") +
             (actions.some((x) => x.enabled)
               ? this.data.vacation[this.key]
                 ? " · Guest Mode"
@@ -4375,7 +4391,9 @@ class FoxPanel extends HTMLElement {
     const walk = (v) => {
       if (typeof v === "string" && /^(e|label|device|area|floor):/.test(v))
         found.add(v);
-      else if (v && typeof v === "object") Object.values(v).forEach(walk);
+      else if (v && typeof v === "object")
+        for (const [key, value] of Object.entries(v))
+          if (key !== "legacyTargets") walk(value);
     };
     walk(obj);
     return [...found];
@@ -4388,7 +4406,10 @@ class FoxPanel extends HTMLElement {
           ? v.map(walk)
           : v && typeof v === "object"
             ? Object.fromEntries(
-                Object.entries(v).map(([k, x]) => [k, walk(x)]),
+                Object.entries(v).map(([k, x]) => [
+                  k,
+                  k === "legacyTargets" ? x : walk(x),
+                ]),
               )
             : v;
     return walk(obj);
@@ -4405,7 +4426,9 @@ class FoxPanel extends HTMLElement {
             this.mapping,
             k,
             (old[k]?.name || r?.name || k) + (r ? "" : " · missing"),
-            domain || "",
+            ["area", "floor", "label", "device"].includes(domain)
+              ? "light"
+              : domain || "",
             false,
             this.mapping[k] ?? (r ? k : ""),
             true,
@@ -4863,9 +4886,7 @@ class FoxPanel extends HTMLElement {
             "<p>" +
             esc(
               (r.actions || [])
-                .map((a) =>
-                  a.kind === "service" ? a.service : this.describeAction(a),
-                )
+                .map((a) => this.describeAction(a))
                 .join(" → ") ||
                 r.animation ||
                 r.response?.effect ||
@@ -4905,9 +4926,17 @@ class FoxPanel extends HTMLElement {
       const button = document.createElement("button");
       button.textContent = "Choose target";
       button.onclick = () => {
-        this.browse(meta?.domain || "", true, (target) => {
+        const domain = ["area", "floor", "label", "device"].includes(
+          meta?.domain,
+        )
+          ? "light"
+          : meta?.domain || "";
+        this.browse(domain, true, (target) => {
           mapping.set(id, target);
-          button.textContent = this.resource(target);
+          button.textContent =
+            this.resource(target) +
+            " · " +
+            (this.data.resources[target]?.entity || target);
         });
       };
       row.append(label, button);
@@ -5170,11 +5199,11 @@ class FoxPanel extends HTMLElement {
           if (related({ name })) program.groups[name] = leds;
       }
       text.value = [
-        "Produce disabled Flicker Fox v0.6.2 automation JSON (schema 1). The current editor is for " +
+        "Produce disabled Flicker Fox v0.6.3 automation JSON (schema 1). The current editor is for " +
           this.d.model +
           ".",
-        "Schema: https://github.com/danupshaw/Flicker-Fox/blob/v0.6.2/AUTOMATION_SCHEMA.md",
-        "Use portable e: references and the fields below. Conditions are AND; actions execute in order. No templates, branching, delays or executable code. If unsupported, explain the native Home Assistant alternative.",
+        "Schema: https://github.com/danupshaw/Flicker-Fox/blob/v0.6.3/AUTOMATION_SCHEMA.md",
+        "Use portable e: references and the fields below. Action targets must each be an individually selected entity. Use devices, areas, floors and labels only to organize the search. Conditions are AND; actions execute in order. No templates, branching, delays or executable code. If unsupported, explain the native Home Assistant alternative.",
         "Catalog: " + JSON.stringify(contract),
         ...(!simple
           ? [
@@ -5227,7 +5256,7 @@ class FoxPanel extends HTMLElement {
             {
               format: "flicker-fox",
               schema: 4,
-              version: "0.6.2",
+              version: "0.6.3",
               data,
               resources,
               guestSchedules: Object.fromEntries(
@@ -5258,7 +5287,7 @@ class FoxPanel extends HTMLElement {
         const obj = JSON.parse(await file.text());
         if (obj.format !== "flicker-fox" || ![1, 2, 3, 4].includes(obj.schema))
           throw Error("Unsupported backup version");
-        await this.api("validate", { config: obj.data });
+        obj.data = await this.api("prepare_restore", { config: obj.data });
         this.file = obj;
         this.mapping = {};
         this.to = {};
@@ -5506,9 +5535,9 @@ class FoxPanel extends HTMLElement {
     return (
       this.section(
         "release062",
-        "New in 0.6.2",
-        "Switch filters, target selection and Guest Mode",
-        "<p>Area, floor and label filters show matching switches. Drafts stay with the switch you were editing. Use Add target or Edit targets to review the full selection and confirm with OK.</p><p>Choose a lighting effect shared by the selected lights, or leave the current effect unchanged. Guest Mode separates active schedules from pending changes. Create with AI can include involved resources and selected Inovelli switches.</p>",
+        "New in 0.6.3",
+        "Entity targeting and recovery",
+        "<p>Each action target is one Home Assistant entity. Devices, areas, floors and labels filter the picker. Previous aggregate targets pause the affected action until you choose its intended entities and save.</p>",
         true,
       ) +
       this.section(
@@ -5744,6 +5773,7 @@ input:not([type=range],[type=checkbox]),select{min-height:34px;padding:4px 9px}
 .target-selector .result-row{border-radius:9px;max-inline-size:100%;white-space:normal;overflow-wrap:anywhere;padding:6px 9px}
 .target-selector .result-row small{line-height:1.3}
 .target-selector .selected-list{overflow-y:scroll}
+.target-id{overflow-wrap:anywhere}
 .target-selector .selected-list button{max-inline-size:100%;white-space:normal;overflow-wrap:anywhere;text-align:start}
 .target-selector h3{margin:6px 0}
 .selected-overflow{font-size:.85em;margin:6px 0}
@@ -5781,11 +5811,11 @@ dialog .names button{display:flex;align-items:center;gap:8px;width:100%;min-heig
 .names button[aria-pressed=true]{background:var(--ff-selected)!important;color:var(--page)!important}
 .names button .chosen{visibility:hidden;margin-inline-start:auto}
 .names button[aria-pressed=true] .chosen{visibility:visible}
-</style><div class="viewport" tabindex="0" role="region" aria-label="Flicker Fox controls"><header><div class="top"><button aria-label="Open Home Assistant menu" class="logo" data-click="${this.bind(() => this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true })))}"><img alt="" src="/flicker_fox_static/0.6.2/icon.png">Flicker Fox</button><div class="switch-picker">${pick}${filterControl}</div>${nav}</div></header><main>
+</style><div class="viewport" tabindex="0" role="region" aria-label="Flicker Fox controls"><header><div class="top"><button aria-label="Open Home Assistant menu" class="logo" data-click="${this.bind(() => this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true })))}"><img alt="" src="/flicker_fox_static/0.6.3/icon.png">Flicker Fox</button><div class="switch-picker">${pick}${filterControl}</div>${nav}</div></header><main>
  ${d ? `<p class="${this.data.vacation[this.key] ? "warn" : d.online && d.ready ? "good" : "bad"}">● ${this.data.vacation[this.key] ? "Rules suspended" : !d.online ? "Unavailable" : !d.ready ? "LED commands unavailable · check adapter" : "Reporting"} · ${esc(d.model)}</p>` : ""}
  ${draft && !this.dirty && draft.revision === this.data.revision ? this.edit("Recover unsaved changes", () => (this.cfg = copy(draft.cfg))) : ""}
- <h1>${views[this.page]}${this.page === 0 ? this.info("Flicker Fox focuses on smart bulbs, programmable gestures and LED notifications. Conventional wired load controls are in Advanced Electrical Settings.") : ""}</h1>${this.profileUndo ? this.profileBanner() : ""}${content}
- <hr><div class="row"><small>Flicker Fox · 0.6.2</small>${this.btn(
+ <h1>${views[this.page]}${this.page === 0 ? this.info("Flicker Fox focuses on smart bulbs, programmable gestures and LED notifications. Conventional wired load controls are in Advanced Electrical Settings.") : ""}</h1>${this.profileUndo ? this.profileBanner() : ""}${this.page !== 1 && this.s?.buttons.some((b) => b.actions.some((a) => a.legacyTargets?.length)) ? '<div class="card"><p class="warn">Some actions are paused until you review their targets.</p>' + this.btn("Review targets in Button Manager", () => this.go(1)) + "</div>" : ""}${content}
+ <hr><div class="row"><small>Flicker Fox · 0.6.3</small>${this.btn(
    this.dirty ? "Discard & reload" : "Refresh",
    async () => {
      if (this.dirty && !confirm("Discard pending changes?")) return;
@@ -5835,5 +5865,5 @@ dialog .names button{display:flex;align-items:center;gap:8px;width:100%;min-heig
     this.animate();
   }
 }
-if (!customElements.get("flicker-fox-content-v062"))
-  customElements.define("flicker-fox-content-v062", FoxPanel);
+if (!customElements.get("flicker-fox-content-v063"))
+  customElements.define("flicker-fox-content-v063", FoxPanel);

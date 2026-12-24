@@ -12,7 +12,7 @@ from homeassistant.helpers import (
 )
 from custom_components.flicker_fox import Engine, operation, register
 from custom_components.flicker_fox.inventory import scan, ref
-from custom_components.flicker_fox.schema import EMPTY, validate
+from custom_components.flicker_fox.schema import EMPTY, validate, validate_exchange
 from custom_components.flicker_fox.protocol import (
     topic,
     identify,
@@ -328,7 +328,9 @@ class Core(unittest.IsolatedAsyncioTestCase):
             domain, name = service.split(".")
             eid, ref = domain + ".demo", f"e:device{i}"
             self.h.states.async_set(
-                eid, "on", dict(supported_features=feature, options=["eco"])
+                eid,
+                "unknown" if domain in ("scene", "button") else "on",
+                dict(supported_features=feature, options=["eco"]),
             )
 
             async def capture(call):
@@ -363,7 +365,7 @@ class Core(unittest.IsolatedAsyncioTestCase):
                 service_action(bad)
         self.assertEqual(len(self.calls), len(examples))
 
-    async def test_adjust_only_on_group_overlap(self):
+    async def test_dimming_addresses_groups_and_entities_without_expansion(self):
         levels = {"a": "on", "b": "off", "c": "on", "d": "off"}
         for name, state in levels.items():
             entity = f"light.{name}"
@@ -403,7 +405,15 @@ class Core(unittest.IsolatedAsyncioTestCase):
                     kind=kind,
                     onlyOn=True,
                     step=step,
-                    targets=["e:mixed", "e:overlap", "e:a", "e:off", "e:opaque"],
+                    targets=[
+                        "e:mixed",
+                        "e:overlap",
+                        "e:a",
+                        "e:c",
+                        "e:off",
+                        "e:opaque",
+                        "e:a",
+                    ],
                 )
                 m = self.e.begin_meter("d", a, kind == "hold")
                 self.assertEqual(m["members"], {"light.a", "light.c"})
@@ -424,8 +434,8 @@ class Core(unittest.IsolatedAsyncioTestCase):
         await self.e.lights("d", a, m)
         self.assertFalse(self.calls)
         self.assertIsNone(self.e.begin_meter("d", a))
-        await self.e.lights("d", a | dict(onlyOn=False, targets=["e:b"]))
-        self.assertEqual(self.calls[-1]["entity_id"], "light.b")
+        await self.e.lights("d", a | dict(onlyOn=False, targets=["e:mixed", "e:mixed"]))
+        self.assertEqual([call["entity_id"] for call in self.calls], ["light.mixed"])
 
     async def test_brightness_failure_isolated_and_order_independent(self):
         for key, initial in {
@@ -461,7 +471,12 @@ class Core(unittest.IsolatedAsyncioTestCase):
             )
 
         self.h.services.async_register("light", "turn_on", change)
-        refs = ["e:a", "e:b", "e:c", "e:missing"]
+        refs = ["e:a", "e:b", "e:c"]
+        for target in ("e:missing", "e:removed"):
+            self.calls.clear()
+            with self.assertRaises(ValueError):
+                await self.e.lights("d", dict(kind="step", targets=["e:a", target]))
+            self.assertFalse(self.calls)
         for kind in ("step", "hold"):
             for step in (-5, 5):
                 for only_on in (False, True):
@@ -607,33 +622,225 @@ class Core(unittest.IsolatedAsyncioTestCase):
             entity.labels = set()
             self.assertEqual(next(iter(scan(self.h)[0].values()))["included"], [])
 
-    async def test_group_and_fixed(self):
-        for x in ["area:a", "label:x", "floor:f"]:
-            await self.e.lights(
-                "d",
+    async def test_fixed_state_rejects_aggregate_and_addresses_native_group(self):
+        attributes = dict(lamp().attributes) | {"entity_id": ["light.a"]}
+        self.h.states.async_set("light.reading_group", "on", attributes)
+        self.e.resources["e:group"] = dict(
+            entity="light.reading_group", domain="light", group=True
+        )
+        action = dict(
+            kind="apply",
+            targets=["e:group"],
+            brightness=60,
+            color="#ff0000",
+            transition=2,
+            effect="Glow",
+        )
+        for ref in ("area:a", "label:x", "floor:f", "device:sample"):
+            with self.assertRaisesRegex(
+                ValueError, "must be one Home Assistant entity"
+            ):
+                await self.e.lights("d", action | {"targets": ["e:a", ref]})
+        self.assertFalse(self.calls)
+        await self.e.lights("d", action)
+        self.assertEqual(
+            self.calls,
+            [
                 dict(
-                    kind="apply",
-                    targets=[x],
-                    brightness=60,
-                    color="#ff0000",
-                    transition=2,
-                    effect="Glow",
-                ),
-            )
-            self.assertEqual(
-                self.calls[-1],
-                dict(
-                    entity_id="light.a",
+                    entity_id="light.reading_group",
                     brightness_pct=60,
                     rgb_color=[255, 0, 0],
                     transition=2,
                     effect="Glow",
-                ),
-            )
-        await self.e.lights(
-            "d", dict(kind="toggle", targets=["e:a"], fixed=True, brightness=75)
+                )
+            ],
         )
-        self.assertEqual(self.calls[-1], dict(entity_id="light.a"))
+
+    async def test_stable_target_survives_rename_and_refuses_reused_entity_id(self):
+        await er.async_load(self.h)
+        registry = er.async_get(self.h)
+        original = registry.async_get_or_create(
+            "light", "demo", "stable-original", suggested_object_id="reading"
+        )
+        key = ref(original)
+        self.e.resources[key] = dict(
+            registry=original.id, entity=original.entity_id, domain="light"
+        )
+        registry.async_update_entity(original.entity_id, new_entity_id="light.renamed")
+        registry.async_get_or_create(
+            "light", "demo", "replacement", suggested_object_id="reading"
+        )
+        self.h.states.async_set(
+            "light.reading", "on", {"friendly_name": "Reading light"}
+        )
+        self.h.states.async_set(
+            "light.renamed", "off", {"friendly_name": "Reading light"}
+        )
+        await self.e.basic_control("d", dict(kind="on", targets=[key]))
+        self.assertEqual(self.calls, [{"entity_id": "light.renamed"}])
+        registry.async_remove("light.renamed")
+        with self.assertRaises(ValueError):
+            await self.e.basic_control("d", dict(kind="on", targets=[key]))
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_multifunction_device_power_and_rapid_presses(self):
+        label = "label:workshop_lamp"
+        self.e.resources[label] = dict(domain="label", name="Workshop lamp")
+        for key, entity_id, category in [
+            ("a", "light.a", None),
+            ("fan", "fan.workshop", None),
+            ("update", "switch.auto_update", "config"),
+            ("indicator", "switch.indicator", "config"),
+            ("sleep", "switch.sleep_mode", "config"),
+            ("diagnostic", "switch.diagnostic", "diagnostic"),
+        ]:
+            domain = entity_id.split(".")[0]
+            self.e.resources["e:" + key] = dict(
+                entity=entity_id,
+                domain=domain,
+                category=category,
+                name="Workshop lamp",
+                included=[label, "device:combined", "area:workshop"],
+            )
+            self.h.states.async_set(entity_id, "on", {"supported_features": 48})
+        calls = []
+
+        async def capture(call):
+            calls.append((call.domain, call.service, call.data["entity_id"]))
+
+        for domain in ("light", "fan", "switch"):
+            for service in ("turn_on", "turn_off", "toggle"):
+                self.h.services.async_register(domain, service, capture)
+        for kind in ("on", "off", "toggle"):
+            for invalid in (
+                label,
+                "device:combined",
+                "area:workshop",
+                "e:removed",
+                "e:update",
+                "e:indicator",
+                "e:sleep",
+                "e:diagnostic",
+            ):
+                with self.assertRaises(ValueError):
+                    await self.e.basic_control(
+                        "d", dict(kind=kind, targets=["e:a", invalid])
+                    )
+        self.assertFalse(calls)
+        for target in (label, "e:indicator"):
+            with self.assertRaises(ValueError):
+                await self.e.control(
+                    dict(
+                        kind="service",
+                        service="switch.turn_on",
+                        parameters={},
+                        targets=[target],
+                    )
+                )
+        self.assertFalse(calls)
+
+        def assignment(button, kind, targets):
+            return dict(
+                name=kind,
+                button=button,
+                gesture="single",
+                enabled=True,
+                actions=[dict(kind=kind, targets=targets)],
+            )
+
+        self.s["buttons"] = [
+            assignment("up", "on", ["e:a", "e:a"]),
+            assignment("down", "off", ["e:a"]),
+            assignment("config", "on", ["e:a", "e:fan", "e:fan"]),
+        ]
+        new = deepcopy(self.e.cfg)
+        await operation(self.e, dict(op="save", revision=0, config=new))
+        for gesture in ("up_single", "down_single", "config_single"):
+            for _ in range(4):
+                self.e.press("d", gesture)
+            await asyncio.gather(*list(self.e.jobs))
+        self.assertEqual(
+            calls,
+            [
+                ("light", "turn_on", "light.a"),
+                ("light", "turn_off", "light.a"),
+                ("light", "turn_on", "light.a"),
+                ("fan", "turn_on", ["fan.workshop"]),
+            ],
+        )
+
+    async def test_aggregate_upgrade_profile_restore_and_exchange(self):
+        from homeassistant.helpers.storage import Store
+        from custom_components.flicker_fox import async_setup_entry, async_unload_entry
+
+        for reg in (ar, fr, lr, dr, er):
+            await reg.async_load(self.h)
+        self.h.http = AsyncMock()
+        self.s["buttons"] = [
+            dict(
+                name="Combined control",
+                button="up",
+                gesture="single",
+                enabled=True,
+                actions=[
+                    dict(kind="on", targets=["label:workshop_lamp", "e:a"]),
+                    dict(kind="off", targets=["e:a"]),
+                ],
+            )
+        ]
+        previous = deepcopy(self.e.cfg)
+        previous["profiles"]["Workshop"] = deepcopy(self.s)
+        storage = Store(self.h, 1, "flicker_fox")
+        await storage.async_save(
+            dict(config=previous, format=4, revision=8, backups=[], vacation={})
+        )
+        for restart in range(2):
+            await async_setup_entry(self.h, None)
+            runtime = self.h.data["flicker_fox"]
+            self.assertEqual(runtime.db["revision"], 9)
+            self.assertEqual(runtime.db["backups"], [previous])
+            blocked = runtime.cfg["switches"]["d"]["buttons"][0]["actions"][0]
+            self.assertEqual(blocked["targets"], ["e:a"])
+            self.assertEqual(blocked["legacyTargets"], ["label:workshop_lamp"])
+            self.assertEqual(
+                runtime.cfg["profiles"]["Workshop"], runtime.cfg["switches"]["d"]
+            )
+            runtime.devices = {"d": self.d}
+            runtime.resources = self.e.resources
+            self.calls.clear()
+            await runtime.execute("d", runtime.cfg["switches"]["d"]["buttons"][0])
+            self.assertEqual(self.calls, [{"entity_id": "light.a"}])
+            if not restart:
+                await async_unload_entry(self.h, None)
+
+        with self.assertRaisesRegex(ValueError, "must be one Home Assistant entity"):
+            validate(previous)
+        restored = await operation(
+            runtime, dict(op="prepare_restore", revision=9, config=previous)
+        )
+        self.assertEqual(restored, runtime.cfg)
+        bundle = dict(
+            format="flicker-fox-automation",
+            schema=1,
+            model=self.d["model"],
+            buttons=previous["switches"]["d"]["buttons"],
+        )
+        imported = validate_exchange(bundle, self.d["model"], {})
+        self.assertEqual(imported["buttons"][0]["actions"][0], blocked)
+        self.assertEqual(validate_exchange(imported, self.d["model"], {}), imported)
+        await operation(runtime, dict(op="rollback", revision=9, index=0))
+        self.assertEqual(runtime.cfg, restored)
+        replacement = deepcopy(restored)
+        replacement["switches"]["d"]["buttons"][0]["actions"][0] = dict(
+            kind="on", targets=["e:a"]
+        )
+        await operation(runtime, dict(op="save", revision=10, config=replacement))
+        await async_unload_entry(self.h, None)
+        await async_setup_entry(self.h, None)
+        restarted = self.h.data["flicker_fox"]
+        self.assertEqual(restarted.cfg, replacement)
+        self.assertEqual(restarted.db["revision"], 11)
+        await async_unload_entry(self.h, None)
 
     async def test_hold_release(self):
         self.s["buttons"].append(
@@ -753,8 +960,8 @@ class Core(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await async_setup_entry(self.h, None))
             runtime = self.h.data["flicker_fox"]
             paths = self.h.http.async_register_static_paths.call_args.args[0]
-            self.assertTrue(any(p.url_path.endswith("0.6.2/icon.png") for p in paths))
-            self.assertTrue(any(p.url_path.endswith("0.6.2/loader.js") for p in paths))
+            self.assertTrue(any(p.url_path.endswith("0.6.3/icon.png") for p in paths))
+            self.assertTrue(any(p.url_path.endswith("0.6.3/loader.js") for p in paths))
             self.assertTrue(self.h.data[DATA_PANELS]["flicker-fox"].require_admin)
             self.assertIn("flicker_fox/manage", self.h.data["websocket_api"])
             if not i:

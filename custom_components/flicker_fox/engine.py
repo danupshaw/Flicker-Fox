@@ -11,11 +11,15 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.core import callback
 from homeassistant.util import dt as dt_util
 
-from .controls import CONTROLS, compatible
+from .controls import CONTROLS, available, compatible
 from .effects import BUILTINS, CLEAR, compose, frame, intensity, meter, pending, rgb
 from .inventory import Hardware, group_members, scan
 from .protocol import LEDS, Dedup, command, event
-from .schema import check
+from .schema import check, ids, service_action
+
+
+class TargetError(ValueError):
+    """An entity action could not safely resolve its targets."""
 
 
 class Engine(Hardware):
@@ -264,7 +268,9 @@ class Engine(Hardware):
                 and b["gesture"] == gesture
                 and self.allowed(b)
             ):
-                if b["actions"][0]["kind"] == "vacation":
+                if b["actions"][0]["kind"] == "vacation" and not b["actions"][0].get(
+                    "legacyTargets"
+                ):
                     self.spawn(self.toggle(k))
                     return
                 if not self.enabled(k):
@@ -341,7 +347,7 @@ class Engine(Hardware):
                     targets = self.bulbs(refs)
                     if not any(
                         s.entity_id == new.entity_id
-                        for s in targets + self.targets(refs)
+                        for s in targets + self.observed_lights(refs)
                     ):
                         continue
                     if intensity(targets, config.get("aggregate", "mean")) is None:
@@ -402,7 +408,8 @@ class Engine(Hardware):
             for c in r.get("conditions", [])
         )
 
-    def targets(self, refs, domain="light"):
+    def observed_lights(self, refs):
+        """Resolve observational inputs for the brightness meter and Color Echo."""
         out = {}
         for r in refs:
             if r.startswith("e:"):
@@ -411,18 +418,61 @@ class Engine(Hardware):
                 keys = [
                     k
                     for k, v in self.resources.items()
-                    if v["domain"] == domain and r in v.get("included", ())
+                    if v["domain"] == "light" and r in v.get("included", ())
                 ]
             for k in keys:
                 s = self.value(k)
                 if (
                     s
-                    and s.domain == domain
-                    and s.state != "unavailable"
-                    and (domain != "light" or s.state != "unknown")
+                    and s.domain == "light"
+                    and s.state not in ("unavailable", "unknown")
                 ):
                     out[s.entity_id] = s
         return list(out.values())
+
+    def action_targets(self, refs, domain=None, *, power=False):
+        """Verify every reference before dispatching any command for this action."""
+        try:
+            ids(refs, entities_only=True)
+        except ValueError as err:
+            raise TargetError(str(err)) from err
+        if not refs:
+            raise TargetError("Choose at least one entity target")
+        resolved = {}
+        for key in dict.fromkeys(refs):
+            resource = self.resources.get(key, {})
+            state = self.value(key)
+            if not state or (domain and state.domain != domain):
+                raise TargetError("An entity target is missing or incompatible")
+            if not available(state):
+                raise TargetError(f"{state.entity_id} is unavailable")
+            if power:
+                entry = self.entry(key)
+                category = entry.entity_category if entry else resource.get("category")
+                if category in ("config", "diagnostic"):
+                    raise TargetError(
+                        f"{state.entity_id} is a configuration or diagnostic entity"
+                    )
+            resolved[state.entity_id] = state
+        return list(resolved.values())
+
+    def still_selected(self, entity_id, refs):
+        # A registry rename can occur while earlier service calls are in flight.
+        return any(
+            (state := self.value(ref)) and state.entity_id == entity_id for ref in refs
+        )
+
+    def check_service(self, name, states, parameters):
+        spec = CONTROLS.get(name)
+        domain, service = name.split(".")
+        if (
+            not spec
+            or not self.hass.services.has_service(domain, service)
+            or not all(compatible(state, spec, parameters) for state in states)
+        ):
+            raise TargetError(
+                f"{name} is unavailable or incompatible with a selected entity"
+            )
 
     def bulbs(self, refs):
         bulbs = {}
@@ -430,52 +480,48 @@ class Engine(Hardware):
         def add(s, seen):
             if not s or s.entity_id in seen:
                 return
-            members = s.attributes.get("entity_id")
-            if isinstance(members, (list, tuple)) and members:
+            members = group_members(s)
+            if members:
                 for eid in members:
-                    add(self.hass.states.get(eid), seen | {s.entity_id})
+                    if isinstance(eid, str):
+                        add(self.hass.states.get(eid), seen | {s.entity_id})
             else:
                 bulbs[s.entity_id] = s
 
-        for s in self.targets(refs):
+        for s in self.observed_lights(refs):
             add(s, set())
         return list(bulbs.values())
 
-    def dimmable_lights(self, refs, only_on=False):
-        """Expand reported members and deduplicate groups and individual lights."""
-        eligible = {}
+    def dimmable_lights(self, refs, only_on=False, *, strict=True):
+        """Use the selected light entities themselves, including native groups."""
+        try:
+            states = self.action_targets(refs, "light", power=True)
+        except TargetError:
+            if strict:
+                raise
+            return []
+        if strict:
+            self.check_service("light.turn_on", states, {})
         groups = {v.get("entity") for v in self.resources.values() if v.get("group")}
-        visited = set()
-
-        def add(state):
-            if not state or state.domain != "light" or state.entity_id in visited:
-                return
-            visited.add(state.entity_id)
-            members = group_members(state)
-            if members:
-                for member in members:
-                    if isinstance(member, str):
-                        add(self.hass.states.get(member))
-                return
+        eligible = []
+        for state in states:
             if only_on and (
                 state.state != "on"
                 or state.entity_id in groups
+                or group_members(state) is not None
                 or state.attributes.get("is_hue_group")
             ):
-                return
-            if state.state in ("on", "off") and (
+                continue
+            if not (
                 set(state.attributes.get("supported_color_modes") or [])
                 - {"onoff", "unknown"}
                 or isinstance(state.attributes.get("brightness"), (int, float))
             ):
-                eligible[state.entity_id] = state
-
-        for state in self.targets(refs):
-            add(state)
-        return list(eligible.values())
-
-    def on_bulbs(self, refs):
-        return self.dimmable_lights(refs, only_on=True)
+                if strict:
+                    raise TargetError(f"{state.entity_id} does not support brightness")
+                return []
+            eligible.append(state)
+        return eligible
 
     async def adjust(self, k, action, meter_state=None):
         only_on = action.get("onlyOn", False)
@@ -499,6 +545,7 @@ class Engine(Hardware):
                     not self.enabled(k)
                     or not current
                     or current.state not in ("on", "off")
+                    or not self.still_selected(entity_id, action["targets"])
                 ):
                     return
                 if only_on and current.state != "on":
@@ -521,55 +568,42 @@ class Engine(Hardware):
                 group.create_task(dispatch(state.entity_id))
 
     async def basic_control(self, key, action):
-        """Preserve existing light toggles while allowing mixed-domain power actions."""
+        """Preflight every explicit target before making any power calls."""
         kind = action["kind"]
         name = {"on": "turn_on", "off": "turn_off", "toggle": "toggle"}[kind]
-        refs = action["targets"]
         batches = {}
-        for service, spec in CONTROLS.items():
-            domain = spec["domain"]
-            if domain == "light" or not service.endswith("." + name):
-                continue
-            states = self.targets(refs, domain)
-            if states:
-                if not self.hass.services.has_service(domain, name) or not all(
-                    compatible(state, spec, {}) for state in states
+        for state in self.action_targets(action["targets"], power=True):
+            batches.setdefault(state.domain, []).append(state)
+        for domain, states in batches.items():
+            service = (
+                self.light_power_service(kind, states) if domain == "light" else name
+            )
+            self.check_service(f"{domain}.{service}", states, {})
+        for domain, states in batches.items():
+            if domain == "light":
+                await self.lights(key, action, states=states)
+            elif self.enabled(key):
+                if not all(
+                    self.still_selected(state.entity_id, action["targets"])
+                    for state in states
                 ):
-                    raise ValueError(
-                        "Power action unsupported on one or more selected targets"
-                    )
-                batches[domain] = [state.entity_id for state in states]
-        light_refs = [ref for ref in refs if self.targets([ref])]
-        for ref in refs:
-            if ref not in light_refs and not any(
-                self.targets([ref], domain) for domain in batches
-            ):
-                raise ValueError(
-                    "A selected target is unavailable or does not support this power action"
-                )
-        if light_refs:
-            await self.lights(key, action | {"targets": light_refs})
-        for domain, entity_ids in batches.items():
-            if self.enabled(key):
+                    raise TargetError("A selected entity changed before dispatch")
                 await self.hass.services.async_call(
-                    domain, name, {"entity_id": entity_ids}, blocking=True
+                    domain,
+                    name,
+                    {"entity_id": [state.entity_id for state in states]},
+                    blocking=True,
                 )
 
     async def control(self, a):
+        service_action(a)
         name = a["service"]
         domain, service = name.split(".")
         parameters = a.get("parameters", {})
-        spec = CONTROLS[name]
-        selected = self.targets(a["targets"], domain)
-        # Do not silently run a partial action when a selected reference is incompatible.
-        if not selected or any(not self.targets([r], domain) for r in a["targets"]):
-            raise ValueError("Home Assistant action has missing or unavailable targets")
-        if not all(compatible(state, spec, parameters) for state in selected):
-            raise ValueError(
-                "Home Assistant action or parameters are incompatible with its targets"
-            )
-        if not self.hass.services.has_service(domain, service):
-            raise ValueError("Home Assistant action is no longer registered")
+        selected = self.action_targets(
+            a["targets"], domain, power=service in ("turn_on", "turn_off", "toggle")
+        )
+        self.check_service(name, selected, parameters)
         await self.hass.services.async_call(
             domain,
             service,
@@ -617,7 +651,7 @@ class Engine(Hardware):
         only_on = a.get("onlyOn", False)
         adjusting = a.get("kind") in ("step", "hold")
         states = (
-            self.dimmable_lights(a["targets"], only_on)
+            self.dimmable_lights(a["targets"], only_on, strict=False)
             if adjusting
             else self.bulbs(a["targets"])
         )
@@ -654,19 +688,30 @@ class Engine(Hardware):
         )
         return m
 
-    async def lights(self, k, a, progress=None):
+    @staticmethod
+    def light_power_service(kind, states):
+        return (
+            "turn_off"
+            if kind == "off"
+            or (kind == "toggle" and any(s.state == "on" for s in states))
+            else "turn_on"
+        )
+
+    async def lights(self, k, a, progress=None, *, states=None):
         kind = a["kind"]
         if kind in ("step", "hold"):
             await self.adjust(k, a, progress)
             return
-        states = self.targets(a["targets"])
-        check(states, "No available lights")
-        off = kind == "off" or (
-            kind == "toggle" and any(s.state == "on" for s in states)
-        )
+        if states is None:
+            states = self.action_targets(a["targets"], "light", power=True)
+        service = self.light_power_service(kind, states)
+        self.check_service(f"light.{service}", states, {})
+        off = service == "turn_off"
         for s in states:
             if not self.enabled(k):
                 return
+            if not self.still_selected(s.entity_id, a["targets"]):
+                raise TargetError("A selected entity changed before dispatch")
             attrs = s.attributes
             modes = set(attrs.get("supported_color_modes") or []) - {"onoff", "unknown"}
             args = {"entity_id": s.entity_id}
@@ -688,23 +733,20 @@ class Engine(Hardware):
                 and attrs.get("supported_features", 0) & 32
             ):
                 args["transition"] = a["transition"]
-            await self.hass.services.async_call(
-                "light", "turn_off" if off else "turn_on", args, blocking=True
-            )
+            await self.hass.services.async_call("light", service, args, blocking=True)
 
     def native_endpoint(self, action):
         targets = action.get("targets", [])
         if len(targets) != 1 or action.get("onlyOn"):
             return None
         key = targets[0]
-        state = self.value(key)
-        if (
-            not state
-            or state.state != "on"
-            or not (
-                set(state.attributes.get("supported_color_modes") or [])
-                - {"onoff", "unknown"}
-            )
+        try:
+            state = self.action_targets(targets, "light", power=True)[0]
+        except TargetError:
+            return None
+        if state.state != "on" or not (
+            set(state.attributes.get("supported_color_modes") or [])
+            - {"onoff", "unknown"}
         ):
             return None
         return next(
@@ -758,61 +800,27 @@ class Engine(Hardware):
             kind = a["kind"]
             if not self.enabled(k):
                 return
-            if kind == "service":
-                await self.control(a)
-            elif kind in ("scene", "automation", "script", "press"):
-                domain = "button" if kind == "press" else kind
-                ids = [s.entity_id for s in self.targets(a["targets"], domain)]
-                check(ids, "No available targets")
-                await self.hass.services.async_call(
-                    domain,
-                    {"button": "press", "automation": "trigger"}.get(domain, "turn_on"),
-                    {"entity_id": ids},
-                    blocking=True,
-                )
-            elif kind == "local":
+            if a.get("legacyTargets"):
+                self.note("Action paused · review previous aggregate targets")
                 continue
-            elif kind == "led":
-                self.play(
-                    k,
-                    a["response"],
-                    self.group(k, a),
-                    a.get("priority", 60),
-                    "button · " + b["name"],
-                )
-            elif kind == "play":
-                self.play(
-                    k,
-                    self.animation(a["animation"]) | a.get("overrides", {}),
-                    self.group(k, a),
-                    a.get("priority", 60),
-                    a["animation"],
-                )
-            elif kind == "stop":
-                self.stop(k, a.get("group"))
-
-            elif (
-                kind in ("on", "off", "toggle")
-                and not a.get("fixed")
-                and any(
-                    self.resources.get(ref, {}).get("domain") != "light"
-                    for ref in a["targets"]
-                )
-            ):
-                await self.basic_control(k, a)
-            elif kind == "hold":
+            if kind == "hold":
                 hold.append(a)
-            else:
-                await self.lights(k, a)
+                continue
+            try:
+                await self.execute_action(k, b, a)
+            except TargetError as err:
+                self.note(f"Action skipped · {err}")
         if hold:
 
             async def dim(a):
                 until = time.monotonic() + 12
-                progress = self.begin_meter(k, a, True)
+                progress = None
                 try:
                     if a.get("nativeMove") and self.native_endpoint(a):
+                        progress = self.begin_meter(k, a, True)
                         await self.native_hold(a)
                         return
+                    progress = self.begin_meter(k, a, True)
                     async with asyncio.timeout(12):
                         while self.enabled(k) and time.monotonic() < until:
                             await self.lights(k, a, progress)
@@ -821,6 +829,8 @@ class Engine(Hardware):
                             )
                 except TimeoutError:
                     self.note("Hold safety cutoff")
+                except TargetError as err:
+                    self.note(f"Action skipped · {err}")
                 finally:
                     if progress:
                         progress["busy"] = False
@@ -830,6 +840,43 @@ class Engine(Hardware):
                 for a in hold:
                     group.create_task(dim(a))
         self.note("Executed · " + b["name"])
+
+    async def execute_action(self, k, assignment, action):
+        kind = action["kind"]
+        if kind == "service":
+            await self.control(action)
+        elif kind in ("scene", "automation", "script", "press"):
+            domain = "button" if kind == "press" else kind
+            service = {"button": "press", "automation": "trigger"}.get(
+                domain, "turn_on"
+            )
+            states = self.action_targets(
+                action["targets"], domain, power=service == "turn_on"
+            )
+            self.check_service(f"{domain}.{service}", states, {})
+            await self.hass.services.async_call(
+                domain,
+                service,
+                {"entity_id": [state.entity_id for state in states]},
+                blocking=True,
+            )
+        elif kind in ("led", "play"):
+            playing = kind == "play"
+            name = action["animation"] if playing else "button · " + assignment["name"]
+            response = (
+                (self.animation(name) | action.get("overrides", {}))
+                if playing
+                else action["response"]
+            )
+            self.play(
+                k, response, self.group(k, action), action.get("priority", 60), name
+            )
+        elif kind == "stop":
+            self.stop(k, action.get("group"))
+        elif kind in ("on", "off", "toggle") and not action.get("fixed"):
+            await self.basic_control(k, action)
+        elif kind in ("on", "off", "toggle", "apply", "step"):
+            await self.lights(k, action)
 
     def animation(self, name):
         return (BUILTINS | self.cfg["animations"])[name]
@@ -1005,7 +1052,9 @@ class Engine(Hardware):
                 self.meters.pop(k, None)
             else:
                 states = (
-                    self.dimmable_lights(m["targets"], m.get("only_on", False))
+                    self.dimmable_lights(
+                        m["targets"], m.get("only_on", False), strict=False
+                    )
                     if m.get("adjusting")
                     else self.bulbs(m["targets"])
                 )
